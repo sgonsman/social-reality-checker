@@ -4,6 +4,7 @@ import { claimsFromModelJson, splitClaims } from "./claims";
 import { missingKeyNames } from "./env";
 import { fetchPost, NeedsUploadError } from "./fetch-post";
 import { getJob, updateJob } from "./jobs";
+import { logJob, logJobError, logStep } from "./log";
 import { assertFfmpeg, extractAudio, extractFrames, extensionFor } from "./media";
 import { completeJson, readFrameText, transcribeAudio } from "./openai";
 import {
@@ -13,9 +14,9 @@ import {
   validateReport,
 } from "./report";
 import { searchClaim } from "./search";
-import { setStep } from "./steps";
+import { setStep, STEP_LABELS } from "./steps";
 import { combineTranscript } from "./transcript";
-import type { ClaimDraft, ClaimFinding, JobRecord, SourceCitation } from "./types";
+import type { ClaimDraft, ClaimFinding, JobRecord, JobStatus, PipelineStepId, SourceCitation } from "./types";
 import { ensureJobDir } from "./workdir";
 
 const CLAIM_SYSTEM = `You split a social-media transcript into distinct factual claims.
@@ -51,29 +52,71 @@ const REPORT_SYSTEM = `You write a short unbiased summary of a claim-by-claim fa
 Return JSON: {"summary":"...","overall":"supported"|"contradicted"|"mixed"|"unclear","limitations":["..."]}
 Do not add new claims. Mention uncertainty. Do not use sensational language.`;
 
-function patchSteps(job: JobRecord, id: JobRecord["steps"][number]["id"], state: JobRecord["steps"][number]["state"], detail?: string) {
+const STEP_MESSAGES: Record<PipelineStepId, string> = {
+  receive: "Receiving the post or recording.",
+  fetch: "Fetching the public page or video.",
+  extract: "Extracting audio and frames.",
+  transcribe: "Transcribing the audio.",
+  read_screen: "Reading on-screen text.",
+  combine: "Combining the transcript.",
+  split_claims: "Splitting the transcript into claims.",
+  research: "Researching each claim.",
+  report: "Writing the report.",
+};
+
+function patchSteps(
+  job: JobRecord,
+  id: PipelineStepId,
+  state: JobRecord["steps"][number]["state"],
+  detail?: string,
+  message?: string,
+) {
   const steps = setStep(job.steps, id, state, detail);
-  return updateJob(job.id, { steps }) ?? { ...job, steps };
+  return updateJob(job.id, { steps, ...(message ? { message } : {}) }) ?? { ...job, steps, message: message ?? job.message };
+}
+
+function beginStep(job: JobRecord, id: PipelineStepId): JobRecord {
+  logStep(job.id, id, "start", STEP_LABELS[id]);
+  return patchSteps(job, id, "active", undefined, STEP_MESSAGES[id]);
+}
+
+function finishStep(job: JobRecord, id: PipelineStepId, detail?: string): JobRecord {
+  logStep(job.id, id, "finish", detail);
+  return patchSteps(job, id, "done", detail);
+}
+
+function skipStep(job: JobRecord, id: PipelineStepId, detail: string): JobRecord {
+  logStep(job.id, id, "skipped", detail);
+  return patchSteps(job, id, "skipped", detail);
+}
+
+function failStep(job: JobRecord, id: PipelineStepId, detail: string): JobRecord {
+  logStep(job.id, id, "failed", detail);
+  return patchSteps(job, id, "failed", detail);
+}
+
+function endJob(jobId: string, status: Extract<JobStatus, "done" | "error" | "missing_keys" | "needs_upload">) {
+  logJob(jobId, `job ended status=${status}`);
 }
 
 async function saveBytes(filePath: string, bytes: Buffer) {
   await fs.writeFile(filePath, bytes);
 }
 
-async function readScreenText(framePaths: string[]): Promise<string> {
+async function readScreenText(framePaths: string[], jobId: string): Promise<string> {
   const chunks: string[] = [];
   for (const frame of framePaths) {
-    const text = await readFrameText(frame);
+    const text = await readFrameText(frame, jobId);
     if (text) chunks.push(text);
   }
   return chunks.join("\n");
 }
 
-async function researchOne(claim: ClaimDraft): Promise<ClaimFinding> {
+async function researchOne(claim: ClaimDraft, jobId: string): Promise<ClaimFinding> {
   let sources: SourceCitation[] = [];
   let searchError = "";
   try {
-    sources = normalizeSources(await searchClaim(claim.text));
+    sources = normalizeSources(await searchClaim(claim.text, { jobId, claimId: claim.id }));
   } catch (error) {
     searchError = error instanceof Error ? error.message : "Search failed.";
   }
@@ -101,6 +144,7 @@ async function researchOne(claim: ClaimDraft): Promise<ClaimFinding> {
       isThreatClaim: claim.isThreatClaim,
       sources,
     }),
+    { jobId, purpose: "research claim", detail: `claim=${claim.id}` },
   );
   return normalizeClaimFinding(claim, raw, sources);
 }
@@ -115,33 +159,36 @@ export async function runPipeline(jobId: string, input: {
   if (!job) return;
 
   try {
-    job = updateJob(jobId, { status: "running" }) ?? job;
-    job = patchSteps(job, "receive", "done");
+    job = updateJob(jobId, { status: "running", message: "Starting the fact-check." }) ?? job;
+    logJob(jobId, "job started");
+    job = beginStep(job, "receive");
+    job = finishStep(job, "receive");
 
     const dir = await ensureJobDir(jobId);
     let videoPath: string | undefined;
     let pageText = "";
 
     if (input.url) {
-      job = patchSteps(job, "fetch", "active");
+      job = beginStep(job, "fetch");
       try {
         const fetched = await fetchPost(input.url);
         if (fetched.kind === "video" && fetched.bytes) {
           videoPath = path.join(dir, `fetched${extensionFor(fetched.finalUrl, fetched.contentType)}`);
           await saveBytes(videoPath, fetched.bytes);
-          job = patchSteps(job, "fetch", "done", "Fetched a public video.");
+          job = finishStep(job, "fetch", "Fetched a public video.");
         } else {
           pageText = fetched.pageText ?? "";
-          job = patchSteps(job, "fetch", "done", "Fetched the public page. No video file was available.");
+          job = finishStep(job, "fetch", "Fetched the public page. No video file was available.");
         }
       } catch (error) {
         if (error instanceof NeedsUploadError) {
-          job = patchSteps(job, "fetch", "failed", error.reason);
+          job = failStep(job, "fetch", error.reason);
           updateJob(jobId, {
             status: "needs_upload",
             needsUploadReason: error.reason,
             message: "This site blocked or did not allow a normal fetch. Upload a screen recording of the post.",
           });
+          endJob(jobId, "needs_upload");
           return;
         }
         throw error;
@@ -152,6 +199,8 @@ export async function runPipeline(jobId: string, input: {
       videoPath = input.uploadPath;
     }
 
+    logJob(jobId, videoPath ? "input video" : "input page_text_only");
+
     let audioText = "";
     let onScreenText = "";
     let audioPath = "";
@@ -160,20 +209,19 @@ export async function runPipeline(jobId: string, input: {
 
     if (videoPath) {
       await assertFfmpeg();
-      job = patchSteps(job, "extract", "active");
+      job = beginStep(job, "extract");
       audioPath = path.join(dir, "audio.wav");
       hasAudio = await extractAudio(videoPath, audioPath);
       frames = await extractFrames(videoPath, path.join(dir, "frames"));
-      job = patchSteps(
+      job = finishStep(
         job,
         "extract",
-        "done",
         `${hasAudio ? "Audio extracted" : "No audio track found"}. ${frames.length} frame${frames.length === 1 ? "" : "s"} captured.`,
       );
     } else {
-      job = patchSteps(job, "extract", "skipped", "No video file. Using page text.");
-      job = patchSteps(job, "transcribe", "skipped", "No video audio.");
-      job = patchSteps(job, "read_screen", "skipped", "No video frames.");
+      job = skipStep(job, "extract", "No video file. Using page text.");
+      job = skipStep(job, "transcribe", "No video audio.");
+      job = skipStep(job, "read_screen", "No video frames.");
     }
 
     const missing = missingKeyNames();
@@ -184,58 +232,64 @@ export async function runPipeline(jobId: string, input: {
         message: `Local steps finished where they could. Add these environment variables, then restart the app: ${missing.join(", ")}.`,
         steps: getJob(jobId)?.steps ?? job.steps,
       });
+      endJob(jobId, "missing_keys");
       return;
     }
 
     if (videoPath) {
-      job = patchSteps(job, "transcribe", "active");
+      job = beginStep(job, "transcribe");
       if (hasAudio) {
-        audioText = await transcribeAudio(audioPath);
-        job = patchSteps(job, "transcribe", "done", audioText ? "Audio transcribed." : "The audio track had no speech.");
+        audioText = await transcribeAudio(audioPath, jobId);
+        job = finishStep(job, "transcribe", audioText ? "Audio transcribed." : "The audio track had no speech.");
       } else {
-        job = patchSteps(job, "transcribe", "skipped", "No audio track to transcribe.");
+        job = skipStep(job, "transcribe", "No audio track to transcribe.");
       }
 
-      job = patchSteps(job, "read_screen", "active");
+      job = beginStep(job, "read_screen");
       if (frames.length > 0) {
-        onScreenText = await readScreenText(frames);
-        job = patchSteps(job, "read_screen", "done", onScreenText ? "On-screen text captured." : "No readable on-screen text found.");
+        onScreenText = await readScreenText(frames, jobId);
+        job = finishStep(job, "read_screen", onScreenText ? "On-screen text captured." : "No readable on-screen text found.");
       } else {
-        job = patchSteps(job, "read_screen", "skipped", "No frames could be captured.");
+        job = skipStep(job, "read_screen", "No frames could be captured.");
       }
     }
 
-    job = patchSteps(job, "combine", "active");
+    job = beginStep(job, "combine");
     const transcript = combineTranscript({ audioText, onScreenText, pageText });
     if (!transcript.text.trim()) {
       throw new Error("No transcript could be built from the audio, on-screen text, or page.");
     }
     job = updateJob(jobId, { transcript }) ?? job;
-    job = patchSteps(job, "combine", "done");
+    job = finishStep(job, "combine");
 
-    job = patchSteps(job, "split_claims", "active");
+    job = beginStep(job, "split_claims");
     let claims = splitClaims(transcript.text);
     try {
-      const modelClaims = await completeJson(CLAIM_SYSTEM, transcript.text);
+      const modelClaims = await completeJson(CLAIM_SYSTEM, transcript.text, {
+        jobId,
+        purpose: "split claims",
+      });
       claims = claimsFromModelJson(modelClaims, transcript.text);
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Claim split model call failed.";
+      logJobError(jobId, `split claims fell back to the local splitter: ${message}`);
       claims = splitClaims(transcript.text);
     }
     if (claims.length === 0) {
       claims = splitClaims(transcript.text);
     }
     job = updateJob(jobId, { claims }) ?? job;
-    job = patchSteps(job, "split_claims", "done", `${claims.length} claim${claims.length === 1 ? "" : "s"} found.`);
+    job = finishStep(job, "split_claims", `${claims.length} claim${claims.length === 1 ? "" : "s"} found.`);
 
-    job = patchSteps(job, "research", "active");
+    job = beginStep(job, "research");
     const findings: ClaimFinding[] = [];
     for (const claim of claims) {
-      findings.push(await researchOne(claim));
-      job = patchSteps(job, "research", "active", `Checked ${findings.length} of ${claims.length}.`);
+      findings.push(await researchOne(claim, jobId));
+      job = patchSteps(job, "research", "active", `Checked ${findings.length} of ${claims.length}.`, `Researching claims (${findings.length} of ${claims.length}).`);
     }
-    job = patchSteps(job, "research", "done");
+    job = finishStep(job, "research");
 
-    job = patchSteps(job, "report", "active");
+    job = beginStep(job, "report");
     const limitations = [
       "This is a local check of public sources found at run time. It is not a complete archive search.",
       "A screen recording can miss comments, later edits, or context outside the frame.",
@@ -245,8 +299,11 @@ export async function runPipeline(jobId: string, input: {
       reportRaw = await completeJson(
         REPORT_SYSTEM,
         JSON.stringify({ transcript: transcript.text, claims: findings }),
+        { jobId, purpose: "write report" },
       );
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Report model call failed.";
+      logJobError(jobId, `write report fell back to a local summary: ${message}`);
       reportRaw = {};
     }
     const report = normalizeReport(reportRaw, findings, limitations);
@@ -254,21 +311,26 @@ export async function runPipeline(jobId: string, input: {
     if (issues.length > 0) {
       throw new Error(`The report did not match the required structure: ${issues[0].message}`);
     }
+    finishStep(job, "report");
     updateJob(jobId, {
       status: "done",
       report,
       steps: setStep(getJob(jobId)?.steps ?? job.steps, "report", "done"),
       message: "Fact-check complete.",
     });
+    endJob(jobId, "done");
   } catch (error) {
     const message = error instanceof Error ? error.message : "The fact-check failed.";
+    logJobError(jobId, `pipeline failure: ${message}`);
     const current = getJob(jobId);
     const active = current?.steps.find((step) => step.state === "active");
+    if (active) logStep(jobId, active.id, "failed", message);
     updateJob(jobId, {
       status: "error",
       error: message,
       message,
       steps: active && current ? setStep(current.steps, active.id, "failed", message) : current?.steps,
     });
+    endJob(jobId, "error");
   }
 }

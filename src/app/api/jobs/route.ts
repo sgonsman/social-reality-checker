@@ -71,7 +71,7 @@ export async function POST(request: Request) {
     inputKind,
     sourceLabel: inputKind === "url" ? url : uploadName || "Uploaded recording",
     steps: initialSteps(inputKind),
-    message: "Queued.",
+    message: "Starting the fact-check.",
   });
 
   void runPipeline(id, {
