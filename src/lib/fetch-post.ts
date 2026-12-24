@@ -1,3 +1,4 @@
+import { decideMissingVideo } from "./confirm";
 import { assertPublicHttpUrl, looksBlocked } from "./fetch-guard";
 
 const USER_AGENT = "SocialRealityChecker/0.1 (local fact-check; owner-run)";
@@ -21,6 +22,7 @@ export interface FetchedPost {
   bytes?: Buffer;
   pageText?: string;
   pageTitle?: string;
+  videoUnavailableReason?: string;
 }
 
 function header(headers: Headers, name: string): string {
@@ -228,20 +230,29 @@ export async function fetchPost(rawUrl: string): Promise<FetchedPost> {
 
   const html = bytes.toString("utf8");
   const mediaUrls = extractMediaUrls(html, finalUrl.toString());
+  let videoFetchError = "";
   for (const mediaUrl of mediaUrls.slice(0, 3)) {
     try {
       const video = await fetchVideo(mediaUrl);
       if (video) return video;
     } catch (error) {
-      if (error instanceof NeedsUploadError) throw error;
+      videoFetchError =
+        error instanceof NeedsUploadError
+          ? error.reason
+          : error instanceof Error
+            ? error.message
+            : "The advertised video could not be fetched.";
     }
   }
 
   const page = extractPageText(html);
-  if (page.text.replace(/\s+/g, " ").trim().length < 40) {
-    throw new NeedsUploadError(
-      "The page loaded, but no video or readable post text was available. Upload a screen recording instead.",
-    );
+  const decision = decideMissingVideo({
+    pageText: page.text,
+    fetchFailed: Boolean(videoFetchError),
+    fetchMessage: videoFetchError || undefined,
+  });
+  if (decision.action === "needs_upload") {
+    throw new NeedsUploadError(decision.reason);
   }
 
   return {
@@ -251,5 +262,6 @@ export async function fetchPost(rawUrl: string): Promise<FetchedPost> {
     contentType,
     pageText: page.text,
     pageTitle: page.title,
+    videoUnavailableReason: decision.reason,
   };
 }

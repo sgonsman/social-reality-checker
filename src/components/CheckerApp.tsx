@@ -38,6 +38,7 @@ export function CheckerApp({
   const [job, setJob] = useState<JobRecord | null>(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [confirmFile, setConfirmFile] = useState<File | null>(null);
 
   const busy = submitting || job?.status === "queued" || job?.status === "running";
 
@@ -51,6 +52,51 @@ export function CheckerApp({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [job]);
+
+  async function confirmTranscript() {
+    if (!job) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const response = await fetch(`/api/jobs/${job.id}/confirm`, { method: "POST" });
+      const body = await response.json();
+      if (!response.ok) {
+        setError(body.error || "The transcript could not be confirmed.");
+        return;
+      }
+      setJob(body as JobRecord);
+    } catch {
+      setError("The local app did not respond.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function uploadRecordingForJob() {
+    if (!job) return;
+    if (!confirmFile) {
+      setError("Choose a screen recording to upload.");
+      return;
+    }
+    setError("");
+    setSubmitting(true);
+    try {
+      const form = new FormData();
+      form.set("video", confirmFile);
+      const response = await fetch(`/api/jobs/${job.id}/recording`, { method: "POST", body: form });
+      const body = await response.json();
+      if (!response.ok) {
+        setError(body.error || "The screen recording could not be started.");
+        return;
+      }
+      setConfirmFile(null);
+      setJob(body as JobRecord);
+    } catch {
+      setError("The local app did not respond.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -96,7 +142,7 @@ export function CheckerApp({
         <h1 className="font-display text-4xl leading-tight md:text-5xl">Social Reality Checker</h1>
         <p className="max-w-2xl text-lg text-stone-700">
           Paste a public post URL, or upload a screen recording if the site will not allow a normal fetch.
-          The app transcribes the clip, reads on-screen text, then checks each claim against public sources.
+          If the video is missing, the app shows the acquired transcript and waits for you to confirm it or upload a recording.
         </p>
       </header>
 
@@ -184,25 +230,50 @@ export function CheckerApp({
         {error && <p className="mt-3 text-rose-800">{error}</p>}
       </form>
 
-      {job && (
-        <section className="rounded-2xl border border-line bg-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-display text-2xl">Progress</h2>
-            <span className="text-sm text-stone-600">{job.sourceLabel}</span>
+      {job?.status === "needs_confirmation" && (
+        <section className="rounded-2xl border border-amber-300 bg-amber-50 p-5">
+          <h2 className="font-display text-2xl">Confirm the acquired transcript</h2>
+          <p className="mt-2 text-stone-700">
+            {job.confirmReason || job.message}
+          </p>
+          <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-white p-4 font-sans text-base leading-7 text-stone-800">
+            {job.transcript?.text || "No transcript text was stored."}
+          </pre>
+          {error && <p className="mt-3 text-rose-800">{error}</p>}
+          <div className="mt-5 flex flex-col gap-4">
+            <button
+              type="button"
+              disabled={busy}
+              className="w-fit rounded-full bg-accent px-5 py-3 text-white disabled:opacity-60"
+              onClick={() => {
+                void confirmTranscript();
+              }}
+            >
+              This transcript is OK, continue
+            </button>
+            <div className="rounded-xl border border-line bg-white p-4">
+              <p className="text-sm font-medium">Or upload a screen recording instead</p>
+              <input
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime,video/x-matroska,.mp4,.webm,.mov,.mkv"
+                onChange={(event) => {
+                  setConfirmFile(event.target.files?.[0] ?? null);
+                  setError("");
+                }}
+                className="mt-3 block w-full text-sm"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                className="mt-4 rounded-full bg-ink px-4 py-2 text-paper disabled:opacity-60"
+                onClick={() => {
+                  void uploadRecordingForJob();
+                }}
+              >
+                Use this screen recording
+              </button>
+            </div>
           </div>
-          {job.message && <p className="mt-2 text-stone-700">{job.message}</p>}
-          {job.error && <p className="mt-2 text-rose-800">{job.error}</p>}
-          <ol className="mt-4 space-y-2">
-            {job.steps.map((step) => (
-              <li key={step.id} className="flex gap-3 text-sm">
-                <span className="w-20 shrink-0 uppercase tracking-wide text-stone-500">{step.state}</span>
-                <span>
-                  {step.label}
-                  {step.detail ? <span className="text-stone-600"> — {step.detail}</span> : null}
-                </span>
-              </li>
-            ))}
-          </ol>
         </section>
       )}
 
@@ -226,7 +297,29 @@ export function CheckerApp({
         </section>
       )}
 
-      {job?.transcript && (
+      {job && (
+        <section className="rounded-2xl border border-line bg-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-2xl">Progress</h2>
+            <span className="text-sm text-stone-600">{job.sourceLabel}</span>
+          </div>
+          {job.message && <p className="mt-2 text-stone-700">{job.message}</p>}
+          {job.error && <p className="mt-2 text-rose-800">{job.error}</p>}
+          <ol className="mt-4 space-y-2">
+            {job.steps.map((step) => (
+              <li key={step.id} className="flex gap-3 text-sm">
+                <span className="w-20 shrink-0 uppercase tracking-wide text-stone-500">{step.state}</span>
+                <span>
+                  {step.label}
+                  {step.detail ? <span className="text-stone-600"> — {step.detail}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {job?.transcript && job.status !== "needs_confirmation" && (
         <section className="rounded-2xl border border-line bg-card p-5">
           <h2 className="font-display text-2xl">Transcript</h2>
           <pre className="mt-3 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">

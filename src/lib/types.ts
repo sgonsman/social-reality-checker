@@ -2,6 +2,7 @@ export type JobStatus =
   | "queued"
   | "running"
   | "needs_upload"
+  | "needs_confirmation"
   | "missing_keys"
   | "done"
   | "error";
@@ -94,6 +95,7 @@ export interface JobRecord {
   message?: string;
   missingKeys?: string[];
   needsUploadReason?: string;
+  confirmReason?: string;
   transcript?: CombinedTranscript;
   claims?: ClaimDraft[];
   report?: FactCheckReport;
