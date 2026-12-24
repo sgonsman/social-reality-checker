@@ -12,15 +12,154 @@ This phase stays on your computer. There are no accounts, sharing links, or publ
 4. Splits the transcript into claims and researches each one from public web sources.
 5. Reports what is supported, contradicted, mixed, or still unclear. Threat claims get a separate reading: real concern, exaggerated, safe to ignore, or unclear, with a confidence level.
 
-## Requirements
+## Setup
 
-- Node.js 20 or newer
-- ffmpeg and ffprobe on your `PATH`
-- API keys listed below
+Follow these steps in order. You need a terminal: Terminal on macOS or Linux, or PowerShell on Windows.
+
+### 1. Install Node.js 20 or newer
+
+This app needs Node.js 20 or newer. A current LTS release from the official download page is fine.
+
+1. Open [https://nodejs.org/en/download](https://nodejs.org/en/download).
+2. Install Node.js for your system:
+   - **macOS:** download the macOS installer (`.pkg`) and run it. If you already use [Homebrew](https://brew.sh), you can instead run `brew install node`.
+   - **Windows:** download the Windows installer (`.msi`) and run it. Leave the option that adds Node.js to PATH enabled. If you prefer the command line, run `winget install OpenJS.NodeJS.LTS`.
+   - **Linux:** download the Linux binary for your architecture from the same page, or install a current Node.js LTS package from your distribution if that package is version 20 or newer. On many Linux systems the default `nodejs` package is older than 20, so check the version after install.
+3. Close the terminal and open a new one, so it picks up the new install.
+4. Confirm Node.js is installed and is version 20 or newer:
+
+```bash
+node -v
+```
+
+You should see a version such as `v20.20.2` or `v22.24.0`. If the command is not found, or the version starts with a number below 20, reinstall from the official download page and open a new terminal.
+
+`npm` is installed with Node.js. You can also run `npm -v` to confirm it is available.
+
+### 2. Install ffmpeg and ffprobe
+
+The app uses `ffmpeg` to pull audio and frames out of a video, and `ffprobe` to read the video length. Both commands must be on your `PATH`, which means the terminal can find them by name.
+
+Official downloads and links to ready-made builds are listed at [https://ffmpeg.org/download.html](https://ffmpeg.org/download.html). The FFmpeg project publishes source code; that page points to the usual prebuilt packages.
+
+**macOS**
+
+If you use Homebrew:
+
+```bash
+brew install ffmpeg
+```
+
+That installs both `ffmpeg` and `ffprobe`.
+
+**Windows**
+
+In PowerShell:
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+Close PowerShell and open a new window afterward. If `winget` is not available, download a Windows build linked from [https://ffmpeg.org/download.html](https://ffmpeg.org/download.html), unzip it, and add the folder that contains `ffmpeg.exe` and `ffprobe.exe` to your PATH.
+
+**Linux**
+
+On Debian or Ubuntu:
+
+```bash
+sudo apt update
+sudo apt install -y ffmpeg
+```
+
+That package includes both `ffmpeg` and `ffprobe`. On Fedora, install FFmpeg from the packages linked on the FFmpeg download page, because the default Fedora repositories often do not include it. Other distributions can use the Linux packages listed on that same page.
+
+**Confirm both commands are on PATH**
+
+On macOS or Linux:
+
+```bash
+which ffmpeg
+which ffprobe
+ffmpeg -version
+ffprobe -version
+```
+
+On Windows PowerShell:
+
+```powershell
+Get-Command ffmpeg
+Get-Command ffprobe
+ffmpeg -version
+ffprobe -version
+```
+
+`which` or `Get-Command` should print a file path. The `-version` commands should print version text. If a command is not found, the install did not finish or the terminal is still using the old PATH. Open a new terminal and try again.
+
+### 3. Create an OpenAI API key and a Tavily API key
+
+Keys come only from environment variables. Never commit them, paste them into chat, or put them in a file that git tracks. `.env.local` is ignored by git.
+
+You need both keys before a fact-check can run. The app can still start without them, and it will tell you which keys are missing.
+
+**OpenAI API key**
+
+OpenAI is used for audio transcription, on-screen text, claim splitting, claim research, and the written report. API use is billed by OpenAI. A ChatGPT subscription is not the same as API access.
+
+1. Sign up or log in at [https://platform.openai.com/signup](https://platform.openai.com/signup).
+2. Open the API keys page: [https://platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+3. Create a new secret key. OpenAI shows the full key only once, so copy it before you close the dialog.
+4. Keep that key somewhere private until you paste it into `.env.local` in the next section.
+
+If you lose the key, create a new one. OpenAI will not show the old secret again. The help page for this is [https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key](https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key).
+
+**Tavily API key**
+
+Tavily is used for the public web search that finds sources for each claim. Tavily's docs say a free key includes monthly credits and does not require a credit card. Check the current terms on their site when you sign up.
+
+1. Sign up or log in at [https://app.tavily.com](https://app.tavily.com).
+2. Open the Tavily dashboard. The docs point to [https://app.tavily.com/home](https://app.tavily.com/home).
+3. Select **Create API key**, give it a name, create it, and copy the key before closing the dialog. Tavily keys start with `tvly-`.
+4. Keep that key somewhere private until you paste it into `.env.local`.
+
+Tavily's getting-started docs are at [https://docs.tavily.com](https://docs.tavily.com).
+
+### 4. Add the keys, install, and start the app
+
+From the project folder:
+
+**macOS or Linux**
+
+```bash
+cp .env.example .env.local
+```
+
+**Windows PowerShell**
+
+```powershell
+copy .env.example .env.local
+```
+
+Open `.env.local` in a text editor. Paste each key after the equals sign, with no quotes and no extra spaces:
+
+```bash
+OPENAI_API_KEY=paste-your-openai-key-here
+TAVILY_API_KEY=paste-your-tavily-key-here
+```
+
+Save the file. Do not commit `.env.local`.
+
+Then install dependencies and start the app:
+
+```bash
+npm install
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000).
+
+If the page says keys are missing, check that both values are in `.env.local`, then stop the app and run `npm run dev` again.
 
 ## API keys
-
-Keys come only from environment variables. Never commit them.
 
 | Variable | Used for |
 | --- | --- |
@@ -35,20 +174,6 @@ Optional overrides:
 | `OPENAI_MODEL` | `gpt-4o-mini` |
 | `OPENAI_VISION_MODEL` | same as `OPENAI_MODEL` |
 | `OPENAI_TRANSCRIBE_MODEL` | `whisper-1` |
-
-The app starts without keys and shows which ones are missing. A fact-check will not run until both required keys are set.
-
-## Run locally
-
-```bash
-cp .env.example .env.local
-# edit .env.local and add OPENAI_API_KEY and TAVILY_API_KEY
-
-npm install
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000).
 
 ## Tests
 
