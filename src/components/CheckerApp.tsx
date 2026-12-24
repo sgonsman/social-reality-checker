@@ -1,0 +1,334 @@
+"use client";
+
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import type { RequiredKey } from "@/lib/env";
+import type { FactCheckReport, JobRecord, Verdict } from "@/lib/types";
+
+const VERDICT_LABEL: Record<Verdict, string> = {
+  supported: "Supported",
+  contradicted: "Contradicted",
+  mixed: "Mixed",
+  unclear: "Unclear",
+};
+
+const THREAT_LABEL = {
+  real_concern: "Real concern",
+  exaggerated: "Exaggerated",
+  safe_to_ignore: "Safe to ignore",
+  unclear: "Unclear",
+} as const;
+
+function verdictClass(verdict: Verdict): string {
+  if (verdict === "supported") return "bg-emerald-100 text-emerald-950";
+  if (verdict === "contradicted") return "bg-rose-100 text-rose-950";
+  if (verdict === "mixed") return "bg-amber-100 text-amber-950";
+  return "bg-stone-200 text-stone-800";
+}
+
+export function CheckerApp({
+  requiredKeys,
+  missingKeyNames,
+}: {
+  requiredKeys: RequiredKey[];
+  missingKeyNames: string[];
+}) {
+  const [mode, setMode] = useState<"url" | "upload">("url");
+  const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [job, setJob] = useState<JobRecord | null>(null);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const busy = submitting || job?.status === "queued" || job?.status === "running";
+
+  useEffect(() => {
+    if (!job || (job.status !== "queued" && job.status !== "running")) return;
+    const timer = window.setInterval(async () => {
+      const response = await fetch(`/api/jobs/${job.id}`);
+      if (!response.ok) return;
+      const next = (await response.json()) as JobRecord;
+      setJob(next);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [job]);
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    setJob(null);
+    const form = new FormData();
+    if (mode === "url") {
+      if (!url.trim()) {
+        setError("Paste a post URL, or switch to upload.");
+        return;
+      }
+      form.set("url", url.trim());
+    } else {
+      if (!file) {
+        setError("Choose a screen recording to upload.");
+        return;
+      }
+      form.set("video", file);
+    }
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/jobs", { method: "POST", body: form });
+      const body = await response.json();
+      if (!response.ok) {
+        setError(body.error || "The request could not be started.");
+        return;
+      }
+      setJob(body as JobRecord);
+      if ((body as JobRecord).status === "needs_upload") setMode("upload");
+    } catch {
+      setError("The local app did not respond.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const report = job?.report;
+
+  return (
+    <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-5 py-10">
+      <header className="space-y-3">
+        <p className="text-sm uppercase tracking-[0.2em] text-accent">Local Phase 1</p>
+        <h1 className="font-display text-4xl leading-tight md:text-5xl">Social Reality Checker</h1>
+        <p className="max-w-2xl text-lg text-stone-700">
+          Paste a public post URL, or upload a screen recording if the site will not allow a normal fetch.
+          The app transcribes the clip, reads on-screen text, then checks each claim against public sources.
+        </p>
+      </header>
+
+      {missingKeyNames.length > 0 && (
+        <section className="rounded-2xl border border-amber-300 bg-amber-50 p-5">
+          <h2 className="font-display text-xl">Missing API keys</h2>
+          <p className="mt-2 text-stone-700">
+            The app can start, but a fact-check needs every key below. Copy <code>.env.example</code> to{" "}
+            <code>.env.local</code>, add the values, and restart.
+          </p>
+          <ul className="mt-3 list-disc space-y-1 pl-5">
+            {requiredKeys.map((key) => (
+              <li key={key.name}>
+                <strong>{key.name}</strong>
+                {missingKeyNames.includes(key.name) ? " — missing. " : " — present. "}
+                {key.purpose}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <form onSubmit={onSubmit} className="rounded-2xl border border-line bg-card p-5 shadow-sm">
+        <div className="mb-4 flex gap-2">
+          <button
+            type="button"
+            className={`rounded-full px-4 py-2 text-sm ${mode === "url" ? "bg-ink text-paper" : "bg-stone-200"}`}
+            onClick={() => {
+              setMode("url");
+              setError("");
+            }}
+          >
+            Post URL
+          </button>
+          <button
+            type="button"
+            className={`rounded-full px-4 py-2 text-sm ${mode === "upload" ? "bg-ink text-paper" : "bg-stone-200"}`}
+            onClick={() => {
+              setMode("upload");
+              setError("");
+            }}
+          >
+            Screen recording
+          </button>
+        </div>
+
+        {mode === "url" ? (
+          <label className="block space-y-2">
+            <span className="text-sm font-medium">Public post URL</span>
+            <input
+              value={url}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                setError("");
+              }}
+              placeholder="https://"
+              className="w-full rounded-xl border border-line bg-white px-4 py-3 outline-none ring-accent focus:ring-2"
+            />
+          </label>
+        ) : (
+          <label className="block space-y-2">
+            <span className="text-sm font-medium">Screen recording</span>
+            <input
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,video/x-matroska,.mp4,.webm,.mov,.mkv"
+              onChange={(event) => {
+                setFile(event.target.files?.[0] ?? null);
+                setError("");
+              }}
+              className="block w-full text-sm"
+            />
+            <span className="block text-sm text-stone-600">
+              mp4, webm, mov, or mkv. Up to 100 MB. Use this when a site blocks automated fetch.
+            </span>
+          </label>
+        )}
+
+        <button
+          type="submit"
+          disabled={busy}
+          className="mt-5 rounded-full bg-accent px-5 py-3 text-white disabled:opacity-60"
+        >
+          {busy ? "Working…" : "Check this post"}
+        </button>
+        {error && <p className="mt-3 text-rose-800">{error}</p>}
+      </form>
+
+      {job && (
+        <section className="rounded-2xl border border-line bg-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-2xl">Progress</h2>
+            <span className="text-sm text-stone-600">{job.sourceLabel}</span>
+          </div>
+          {job.message && <p className="mt-2 text-stone-700">{job.message}</p>}
+          {job.error && <p className="mt-2 text-rose-800">{job.error}</p>}
+          <ol className="mt-4 space-y-2">
+            {job.steps.map((step) => (
+              <li key={step.id} className="flex gap-3 text-sm">
+                <span className="w-20 shrink-0 uppercase tracking-wide text-stone-500">{step.state}</span>
+                <span>
+                  {step.label}
+                  {step.detail ? <span className="text-stone-600"> — {step.detail}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {job?.status === "needs_upload" && (
+        <section className="rounded-2xl border border-line bg-card p-5">
+          <h2 className="font-display text-2xl">Upload a screen recording</h2>
+          <p className="mt-2 text-stone-700">
+            {job.needsUploadReason} This app does not bypass login walls, CAPTCHAs, or bot protection.
+            Record the post on your screen, then upload that file.
+          </p>
+          <button
+            type="button"
+            className="mt-4 rounded-full bg-ink px-4 py-2 text-paper"
+            onClick={() => {
+              setMode("upload");
+              setError("");
+            }}
+          >
+            Switch to upload
+          </button>
+        </section>
+      )}
+
+      {job?.transcript && (
+        <section className="rounded-2xl border border-line bg-card p-5">
+          <h2 className="font-display text-2xl">Transcript</h2>
+          <pre className="mt-3 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
+            {job.transcript.text}
+          </pre>
+        </section>
+      )}
+
+      {report && <ReportView report={report} />}
+    </main>
+  );
+}
+
+function ReportView({ report }: { report: FactCheckReport }) {
+  const threatClaims = useMemo(
+    () => report.claims.filter((claim) => claim.threat),
+    [report.claims],
+  );
+
+  return (
+    <section className="space-y-4">
+      <div className="rounded-2xl border border-line bg-card p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="font-display text-2xl">Report</h2>
+          <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(report.overall)}`}>
+            {VERDICT_LABEL[report.overall]}
+          </span>
+        </div>
+        <p className="mt-3 text-lg leading-8">{report.summary}</p>
+      </div>
+
+      {report.claims.map((claim) => (
+        <article key={claim.id} className="rounded-2xl border border-line bg-card p-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}>
+              {VERDICT_LABEL[claim.verdict]}
+            </span>
+            <span className="text-sm text-stone-600">Sources look {claim.sourceStance}</span>
+          </div>
+          <h3 className="mt-3 font-display text-xl">{claim.claim}</h3>
+          <p className="mt-2 leading-7 text-stone-800">{claim.explanation}</p>
+
+          {claim.contradictions.length > 0 && (
+            <div className="mt-3">
+              <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Contradictions</h4>
+              <ul className="mt-1 list-disc pl-5">
+                {claim.contradictions.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {claim.persuasionTactics.length > 0 && (
+            <p className="mt-3 text-sm text-stone-700">
+              Persuasion tactics shown by the evidence: {claim.persuasionTactics.join(", ")}.
+            </p>
+          )}
+
+          {claim.threat && (
+            <div className="mt-4 rounded-xl bg-stone-100 p-4">
+              <h4 className="font-semibold">
+                Threat reading: {THREAT_LABEL[claim.threat.assessment]} ({claim.threat.confidence} confidence)
+              </h4>
+              <p className="mt-1 text-stone-800">{claim.threat.explanation}</p>
+            </div>
+          )}
+
+          <div className="mt-4">
+            <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Sources</h4>
+            {claim.sources.length === 0 ? (
+              <p className="mt-1 text-stone-600">No public source was attached.</p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {claim.sources.map((source) => (
+                  <li key={source.url}>
+                    <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
+                      {source.title}
+                    </a>
+                    {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </article>
+      ))}
+
+      {threatClaims.length === 0 && (
+        <p className="text-sm text-stone-600">No claim in this post was treated as a threat claim.</p>
+      )}
+
+      {report.limitations.length > 0 && (
+        <div className="rounded-2xl border border-line bg-card p-5">
+          <h3 className="font-display text-xl">Limits of this check</h3>
+          <ul className="mt-2 list-disc pl-5">
+            {report.limitations.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
