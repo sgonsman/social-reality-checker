@@ -88,6 +88,7 @@ export interface ClaimDraft {
 export interface JobRecord {
   id: string;
   createdAt: string;
+  updatedAt?: string;
   status: JobStatus;
   inputKind: "url" | "upload";
   sourceLabel: string;

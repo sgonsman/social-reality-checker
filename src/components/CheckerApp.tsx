@@ -44,8 +44,9 @@ export function CheckerApp({
 
   useEffect(() => {
     if (!job || (job.status !== "queued" && job.status !== "running")) return;
+    const jobId = job.id;
     const timer = window.setInterval(async () => {
-      const response = await fetch(`/api/jobs/${job.id}`);
+      const response = await fetch(`/api/jobs/${jobId}`);
       if (!response.ok) return;
       const next = (await response.json()) as JobRecord;
       setJob(next);
