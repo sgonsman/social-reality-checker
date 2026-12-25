@@ -1,0 +1,102 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { afterEach, describe, expect, it } from "vitest";
+import { TRANSCRIBE_MAX_BYTES } from "./limits";
+import {
+  fileSizeBytes,
+  planTranscriptionChunks,
+  prepareAudioForTranscription,
+} from "./media";
+
+const tempDirs: string[] = [];
+
+function run(command: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.slice(-400) || `exit ${code}`));
+    });
+  });
+}
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "src-media-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe("transcription chunk planning", () => {
+  it("keeps a short compressed file as one piece", () => {
+    const plan = planTranscriptionChunks({
+      durationSeconds: 360,
+      fileBytes: 2 * 1024 * 1024,
+    });
+    expect(plan.needsSplit).toBe(false);
+  });
+
+  it("splits audio that is over the speech-to-text size cap", () => {
+    const plan = planTranscriptionChunks({
+      durationSeconds: 40 * 60,
+      fileBytes: TRANSCRIBE_MAX_BYTES + 5 * 1024 * 1024,
+    });
+    expect(plan.needsSplit).toBe(true);
+    expect(plan.chunkSeconds).toBeLessThanOrEqual(10 * 60);
+    expect(plan.chunkSeconds).toBeGreaterThanOrEqual(15);
+  });
+
+  it("splits long audio even when the compressed file is under the size cap", () => {
+    const plan = planTranscriptionChunks({
+      durationSeconds: 25 * 60,
+      fileBytes: 8 * 1024 * 1024,
+    });
+    expect(plan.needsSplit).toBe(true);
+    expect(plan.chunkSeconds).toBe(10 * 60);
+  });
+});
+
+describe("prepareAudioForTranscription", () => {
+  it("compresses extracted speech and keeps a short clip under the API size cap", async () => {
+    const dir = await makeTempDir();
+    const videoPath = path.join(dir, "clip.mp4");
+    await run("ffmpeg", [
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=2",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=320x240:d=2",
+      "-shortest",
+      "-c:v",
+      "libx264",
+      "-c:a",
+      "aac",
+      videoPath,
+    ]);
+
+    const prepared = await prepareAudioForTranscription(videoPath, dir);
+    expect(prepared.hasAudio).toBe(true);
+    expect(prepared.split).toBe(false);
+    expect(prepared.chunks).toHaveLength(1);
+    expect(prepared.compressedBytes).toBeGreaterThan(256);
+    expect(prepared.compressedBytes).toBeLessThan(TRANSCRIBE_MAX_BYTES);
+    expect(await fileSizeBytes(prepared.chunks[0])).toBe(prepared.compressedBytes);
+    expect(prepared.chunks[0].endsWith(".mp3") || prepared.chunks[0].endsWith(".m4a") || prepared.chunks[0].endsWith(".wav")).toBe(
+      true,
+    );
+  });
+});

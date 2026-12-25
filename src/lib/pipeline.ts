@@ -6,10 +6,12 @@ import { missingKeyNames } from "./env";
 import { fetchPost, NeedsUploadError } from "./fetch-post";
 import { getJob, updateJob } from "./jobs";
 import { logJob, logJobError, logStep } from "./log";
-import { assertFfmpeg, extractAudio, extractFrames, extensionFor } from "./media";
-import { completeJson, readFrameText, transcribeAudio } from "./openai";
+import { assertFfmpeg, extractFrames, extensionFor, prepareAudioForTranscription } from "./media";
+import { completeJson, readFrameText, transcribeAudioFiles } from "./openai";
 import {
+  mergeClaimSources,
   normalizeClaimFinding,
+  normalizeIntentReview,
   normalizeReport,
   normalizeSources,
   validateReport,
@@ -57,9 +59,30 @@ Rules:
 - Include threat only when isThreatClaim is true. Threat assessment is separate from whether the wording is accurate.
 - Stay neutral. Do not scold the viewer.`;
 
+const INTENT_SYSTEM = `You review what a social-media post asks the reader to believe.
+This reading is separate from whether each claim is true, false, mixed, or unclear.
+Return JSON:
+{
+  "inferredImpression": "the belief or picture the post is trying to leave, inferred from wording, selection, and framing",
+  "howClaimsCreateImpression": "how the claims, clip, captions, or wording create that impression, even when some facts are accurate or partly accurate",
+  "contextChangesImpression": "yes" | "no" | "unclear",
+  "fullerContext": "whether fuller remarks, the original setting, or omitted surrounding facts change that impression, and how",
+  "evidenceSupportsImpression": "yes" | "partly" | "no" | "unclear",
+  "carefulReaderChecks": ["what a careful reader should still check"],
+  "sources": [{"title":"", "url":"", "snippet":""}]
+}
+Rules:
+- Infer the impression from the way the post is made. Do not invent a hidden motive.
+- An accurate quote or partly accurate claim can still create a different impression than the fuller remarks.
+- Use the supplied sources and claim findings to say whether the evidence supports that impression.
+- Cite only URLs from the supplied sources.
+- Stay unbiased. Describe the inferred meaning. Do not scold the speaker or the viewer.
+- Do not treat the claim-by-claim verdicts as a substitute for this review.`;
+
 const REPORT_SYSTEM = `You write a short unbiased summary of a claim-by-claim fact check.
 Return JSON: {"summary":"...","overall":"supported"|"contradicted"|"mixed"|"unclear","limitations":["..."]}
-Do not add new claims. Mention uncertainty. Do not use sensational language.`;
+Do not add new claims. Mention uncertainty. Do not use sensational language.
+The overall verdict is about the claims, not about the separate review of what the post asks the reader to believe.`;
 
 const STEP_MESSAGES: Record<PipelineStepId, string> = {
   receive: "Receiving the post or recording.",
@@ -70,6 +93,7 @@ const STEP_MESSAGES: Record<PipelineStepId, string> = {
   combine: "Combining the transcript.",
   split_claims: "Splitting the transcript into claims.",
   research: "Researching each claim.",
+  review_intent: "Reviewing what the post asks the reader to believe.",
   report: "Writing the report.",
 };
 
@@ -226,16 +250,65 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   }
   job = finishStep(job, "research");
 
+  job = beginStep(job, "review_intent");
+  const intentSources = mergeClaimSources(findings);
+  const contextQuery = transcript.text
+    .replace(/\[(Audio|On-screen text|Page text)\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 280);
+  if (contextQuery.length >= 12) {
+    try {
+      intentSources.push(
+        ...normalizeSources(await searchClaim(`${contextQuery} full remarks context`, { jobId, claimId: "intent" })),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Context search failed.";
+      logJobError(jobId, `intent context search failed: ${message}`);
+    }
+  }
+  const uniqueIntentSources = normalizeSources(intentSources);
+  let intentRaw: unknown = {};
+  try {
+    intentRaw = await completeJson(
+      INTENT_SYSTEM,
+      JSON.stringify({
+        task: "intent-review",
+        transcript: transcript.text,
+        claims: findings.map((claim) => ({
+          claim: claim.claim,
+          verdict: claim.verdict,
+          explanation: claim.explanation,
+          persuasionTactics: claim.persuasionTactics,
+        })),
+        sources: uniqueIntentSources,
+      }),
+      { jobId, purpose: "review intent" },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Intent review model call failed.";
+    logJobError(jobId, `intent review fell back to a local reading: ${message}`);
+    intentRaw = {};
+  }
+  const intentReview = normalizeIntentReview(
+    intentRaw && typeof intentRaw === "object"
+      ? { ...(intentRaw as Record<string, unknown>), sources: uniqueIntentSources }
+      : { sources: uniqueIntentSources },
+    findings,
+  );
+  job = finishStep(job, "review_intent");
+
   job = beginStep(job, "report");
   const limitations = [
     "This is a local check of public sources found at run time. It is not a complete archive search.",
     "A screen recording can miss comments, later edits, or context outside the frame.",
+    "The claim verdicts and the review of what the post asks the reader to believe are separate readings.",
   ];
   let reportRaw: unknown = {};
   try {
     reportRaw = await completeJson(
       REPORT_SYSTEM,
-      JSON.stringify({ transcript: transcript.text, claims: findings }),
+      JSON.stringify({ transcript: transcript.text, claims: findings, intentReview }),
       { jobId, purpose: "write report" },
     );
   } catch (error) {
@@ -243,7 +316,7 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     logJobError(jobId, `write report fell back to a local summary: ${message}`);
     reportRaw = {};
   }
-  const report = normalizeReport(reportRaw, findings, limitations);
+  const report = normalizeReport(reportRaw, findings, limitations, intentReview);
   const issues = validateReport(report);
   if (issues.length > 0) {
     throw new Error(`The report did not match the required structure: ${issues[0].message}`);
@@ -267,13 +340,14 @@ async function processVideo(
   const jobId = job.id;
   await assertFfmpeg();
   job = beginStep(job, "extract");
-  const audioPath = path.join(dir, "audio.wav");
-  const hasAudio = await extractAudio(videoPath, audioPath);
+  const preparedAudio = await prepareAudioForTranscription(videoPath, dir);
   const frames = await extractFrames(videoPath, path.join(dir, "frames"));
   job = finishStep(
     job,
     "extract",
-    `${hasAudio ? "Audio extracted" : "No audio track found"}. ${frames.length} frame${frames.length === 1 ? "" : "s"} captured.`,
+    `${preparedAudio.hasAudio ? "Audio extracted and compressed" : "No audio track found"}${
+      preparedAudio.split ? ` and split into ${preparedAudio.chunks.length} pieces` : ""
+    }. ${frames.length} frame${frames.length === 1 ? "" : "s"} captured.`,
   );
 
   if (missingKeyNames().length > 0) {
@@ -283,9 +357,17 @@ async function processVideo(
 
   job = beginStep(job, "transcribe");
   let audioText = "";
-  if (hasAudio) {
-    audioText = await transcribeAudio(audioPath, jobId);
-    job = finishStep(job, "transcribe", audioText ? "Audio transcribed." : "The audio track had no speech.");
+  if (preparedAudio.hasAudio) {
+    audioText = await transcribeAudioFiles(preparedAudio.chunks, jobId);
+    job = finishStep(
+      job,
+      "transcribe",
+      audioText
+        ? preparedAudio.split
+          ? `Audio transcribed in ${preparedAudio.chunks.length} pieces.`
+          : "Audio transcribed."
+        : "The audio track had no speech.",
+    );
   } else {
     job = skipStep(job, "transcribe", "No audio track to transcribe.");
   }

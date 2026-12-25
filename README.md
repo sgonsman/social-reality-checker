@@ -12,6 +12,7 @@ This phase stays on your computer. There are no accounts, sharing links, or publ
 4. Transcribes audio and reads on-screen text, then shows the combined transcript.
 5. Splits the transcript into claims and researches each one from public web sources.
 6. Reports what is supported, contradicted, mixed, or still unclear. Threat claims get a separate reading: real concern, exaggerated, safe to ignore, or unclear, with a confidence level.
+7. Separately reviews what the post asks the reader to believe, even when the quoted facts are accurate or partly accurate. It says whether fuller context changes that impression, whether the evidence supports the impression, and what a careful reader should still check.
 
 ## Setup
 
@@ -182,7 +183,7 @@ Optional overrides:
 npm test
 ```
 
-The tests cover claim splitting, transcript combining, fetch-block detection, transcript confirmation when a video is missing, and report structure. They do not call live APIs.
+The tests cover claim splitting, transcript combining, fetch-block detection, transcript confirmation when a video is missing, report structure, the separate intent review, upload size checks, and audio compression for transcription. They do not call live APIs.
 
 ## Limits
 
@@ -190,3 +191,4 @@ The tests cover claim splitting, transcript combining, fetch-block detection, tr
 - A normal fetch works only when the site returns the page or video to an ordinary request.
 - Research quality depends on the search results and the model. Thin evidence is reported as unclear.
 - When no video file is available, readable page text is shown first. The fact-check continues from that text only after you confirm it.
+- A screen recording upload can be up to 1 GB. The app compresses the audio with ffmpeg and splits it if one file is still too large for the speech-to-text API.

@@ -3,12 +3,16 @@ import { randomUUID } from "node:crypto";
 import { createJob } from "@/lib/jobs";
 import { runPipeline } from "@/lib/pipeline";
 import { initialSteps } from "@/lib/steps";
-import { saveUpload, uploadError } from "@/lib/upload";
+import { saveUpload, uploadError, uploadRequestTooLarge } from "@/lib/upload";
+import { uploadTooLargeMessage } from "@/lib/limits";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 600;
 
 export async function POST(request: Request) {
+  if (uploadRequestTooLarge(request)) {
+    return NextResponse.json({ error: uploadTooLargeMessage() }, { status: 413 });
+  }
   const form = await request.formData();
   const url = String(form.get("url") ?? "").trim();
   const upload = form.get("video");

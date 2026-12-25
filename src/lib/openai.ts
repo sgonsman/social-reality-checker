@@ -8,6 +8,7 @@ export type OpenAIPurpose =
   | "read frame"
   | "split claims"
   | "research claim"
+  | "review intent"
   | "write report";
 
 interface CallMeta {
@@ -60,21 +61,38 @@ async function loggedFetch(
   }
 }
 
-export async function transcribeAudio(audioPath: string, jobId: string): Promise<string> {
+function audioMimeType(audioPath: string): string {
+  const ext = path.extname(audioPath).toLowerCase();
+  if (ext === ".mp3") return "audio/mpeg";
+  if (ext === ".m4a") return "audio/mp4";
+  if (ext === ".webm") return "audio/webm";
+  if (ext === ".ogg") return "audio/ogg";
+  return "audio/wav";
+}
+
+export async function transcribeAudio(
+  audioPath: string,
+  jobId: string,
+  detail?: string,
+): Promise<string> {
   const config = openaiConfig();
   const bytes = await fs.readFile(audioPath);
   const form = new FormData();
   form.set("model", config.transcribeModel);
-  form.set("file", new Blob([new Uint8Array(bytes)], { type: "audio/wav" }), path.basename(audioPath));
+  form.set(
+    "file",
+    new Blob([new Uint8Array(bytes)], { type: audioMimeType(audioPath) }),
+    path.basename(audioPath),
+  );
   const response = await loggedFetch(
-    { jobId, purpose: "transcribe" },
+    { jobId, purpose: "transcribe", detail },
     config.transcribeModel,
     `${config.baseUrl}/audio/transcriptions`,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${config.apiKey}` },
       body: form,
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(300000),
     },
   );
   if (!response.ok) {
@@ -82,6 +100,17 @@ export async function transcribeAudio(audioPath: string, jobId: string): Promise
   }
   const json = (await response.json()) as { text?: string };
   return (json.text ?? "").trim();
+}
+
+export async function transcribeAudioFiles(audioPaths: string[], jobId: string): Promise<string> {
+  const parts: string[] = [];
+  for (const [index, audioPath] of audioPaths.entries()) {
+    const detail =
+      audioPaths.length > 1 ? `chunk=${index + 1}/${audioPaths.length}` : undefined;
+    const text = await transcribeAudio(audioPath, jobId, detail);
+    if (text) parts.push(text);
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
 export async function readFrameText(imagePath: string, jobId: string): Promise<string> {
@@ -129,7 +158,11 @@ export async function readFrameText(imagePath: string, jobId: string): Promise<s
 export async function completeJson(
   system: string,
   user: string,
-  meta: { jobId: string; purpose: Exclude<OpenAIPurpose, "transcribe" | "read frame">; detail?: string },
+  meta: {
+    jobId: string;
+    purpose: Exclude<OpenAIPurpose, "transcribe" | "read frame">;
+    detail?: string;
+  },
 ): Promise<unknown> {
   const config = openaiConfig();
   const response = await loggedFetch(

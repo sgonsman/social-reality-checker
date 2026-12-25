@@ -9,6 +9,7 @@ export const STEP_LABELS: Record<PipelineStepId, string> = {
   combine: "Combine the transcript",
   split_claims: "Split the transcript into claims",
   research: "Research each claim",
+  review_intent: "Review what the post asks the reader to believe",
   report: "Write the report",
 };
 
@@ -22,6 +23,7 @@ export function initialSteps(inputKind: "url" | "upload"): PipelineStep[] {
     "combine",
     "split_claims",
     "research",
+    "review_intent",
     "report",
   ];
   return ids.map((id) => ({

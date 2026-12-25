@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { getJob, updateJob } from "@/lib/jobs";
 import { logJob } from "@/lib/log";
 import { continueWithRecording } from "@/lib/pipeline";
-import { saveUpload, uploadError } from "@/lib/upload";
+import { uploadTooLargeMessage } from "@/lib/limits";
+import { saveUpload, uploadError, uploadRequestTooLarge } from "@/lib/upload";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 600;
 
 export async function POST(
   request: Request,
@@ -18,6 +19,10 @@ export async function POST(
   }
   if (job.status !== "needs_confirmation" && job.status !== "needs_upload") {
     return NextResponse.json({ error: "This job is not waiting for a screen recording." }, { status: 409 });
+  }
+
+  if (uploadRequestTooLarge(request)) {
+    return NextResponse.json({ error: uploadTooLargeMessage() }, { status: 413 });
   }
 
   const form = await request.formData();

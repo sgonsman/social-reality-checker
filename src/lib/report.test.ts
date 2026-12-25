@@ -42,10 +42,21 @@ describe("report structure", () => {
       { summary: "The poisoning claim is contradicted by the city notice.", overall: "contradicted" },
       [finding],
       ["Public search is limited to sources returned at run time."],
+      {
+        inferredImpression: "The post asks the reader to believe the water was poisoned.",
+        howClaimsCreateImpression: "The wording presents a pipe failure as deliberate poisoning.",
+        contextChangesImpression: "yes",
+        fullerContext: "The city notice describes a boil notice after a pipe failure, not poisoning.",
+        evidenceSupportsImpression: "no",
+        carefulReaderChecks: ["Read the city notice in full."],
+        sources: [source],
+      },
     );
     expect(validateReport(report)).toEqual([]);
     expect(report.claims[0].threat?.assessment).toBe("exaggerated");
     expect(report.claims[0].sources[0].url).toBe(source.url);
+    expect(report.intentReview.contextChangesImpression).toBe("yes");
+    expect(report.overall).toBe("contradicted");
   });
 
   it("forces an unclear verdict when no citable source is attached", () => {
@@ -65,6 +76,58 @@ describe("report structure", () => {
     expect(finding.threat).toBeDefined();
     const report = normalizeReport({}, [finding], []);
     expect(validateReport(report)).toEqual([]);
+    expect(report.intentReview.inferredImpression).toBeTruthy();
+    expect(report.intentReview.carefulReaderChecks.length).toBeGreaterThan(0);
+  });
+
+  it("keeps the intent review separate from the claim verdicts", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "The civil rights bill was flawed and a mistake.",
+        isThreatClaim: false,
+      },
+      {
+        verdict: "supported",
+        explanation: "The clip matches the spoken words.",
+        sources: [
+          {
+            title: "Interview transcript",
+            url: "https://example.com/full-remarks",
+            snippet: "He said the later interpretation was the problem, and that equality was good.",
+          },
+        ],
+        sourceStance: "mainstream",
+        contradictions: [],
+        persuasionTactics: [],
+        isThreatClaim: false,
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The quoted words match the clip.", overall: "supported" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The clip asks the reader to believe the speaker opposed civil rights.",
+        howClaimsCreateImpression:
+          "A short clip of an accurate quote omits the surrounding remarks about later interpretation.",
+        contextChangesImpression: "yes",
+        fullerContext:
+          "The fuller remarks say the later interpretation and how it worked out were the problem, and that he believed equality was good.",
+        evidenceSupportsImpression: "no",
+        carefulReaderChecks: [
+          "Watch or read the fuller remarks around the quoted sentence.",
+          "Check whether the clip leaves out a later qualification.",
+        ],
+        sources: finding.sources,
+      },
+    );
+    expect(validateReport(report)).toEqual([]);
+    expect(report.overall).toBe("supported");
+    expect(report.claims[0].verdict).toBe("supported");
+    expect(report.intentReview.contextChangesImpression).toBe("yes");
+    expect(report.intentReview.evidenceSupportsImpression).toBe("no");
   });
 
   it("rejects a report that is missing required fields", () => {
@@ -75,5 +138,7 @@ describe("report structure", () => {
       limitations: [],
     });
     expect(issues.length).toBeGreaterThan(0);
+    expect(issues.some((issue) => issue.path === "intentReview")).toBe(true);
   });
 });
+
