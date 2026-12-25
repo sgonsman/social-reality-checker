@@ -1,3 +1,4 @@
+import { MAX_RESEARCH_CLAIMS } from "./limits";
 import type { ClaimDraft } from "./types";
 
 const THREAT_PATTERN =
@@ -95,4 +96,18 @@ export function claimsFromModelJson(raw: unknown, fallbackText: string): ClaimDr
   }
 
   return claims.length > 0 ? claims : splitClaims(fallbackText);
+}
+
+export function limitClaims(claims: ClaimDraft[], max = MAX_RESEARCH_CLAIMS): ClaimDraft[] {
+  if (claims.length <= max) return claims;
+  const selected = new Set<string>();
+  for (const claim of claims) {
+    if (claim.isThreatClaim) selected.add(claim.id);
+    if (selected.size >= max) break;
+  }
+  for (const claim of claims) {
+    if (selected.size >= max) break;
+    selected.add(claim.id);
+  }
+  return claims.filter((claim) => selected.has(claim.id));
 }

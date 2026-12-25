@@ -6,8 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TRANSCRIBE_MAX_BYTES } from "./limits";
 import {
   fileSizeBytes,
+  planFrameCapture,
   planTranscriptionChunks,
+  extractFrames,
   prepareAudioForTranscription,
+  selectEvenly,
 } from "./media";
 
 const tempDirs: string[] = [];
@@ -63,6 +66,47 @@ describe("transcription chunk planning", () => {
     });
     expect(plan.needsSplit).toBe(true);
     expect(plan.chunkSeconds).toBe(10 * 60);
+  });
+});
+
+describe("frame capture planning", () => {
+  it("spreads a long recording across the whole duration instead of only the opening seconds", () => {
+    const plan = planFrameCapture(396);
+    expect(plan.maxFrames).toBe(16);
+    expect(plan.interval).toBeGreaterThan(20);
+    expect(plan.interval * (plan.maxFrames - 1)).toBeGreaterThan(300);
+  });
+
+  it("keeps one frame per second on a short clip", () => {
+    expect(planFrameCapture(8)).toEqual({ interval: 1, maxFrames: 8 });
+  });
+
+  it("keeps the first and last items when thinning a long list", () => {
+    expect(selectEvenly(["a", "b", "c", "d", "e"], 3)).toEqual(["a", "c", "e"]);
+  });
+
+  it("captures frames from the end of a longer clip, not only the opening", async () => {
+    const dir = await makeTempDir();
+    const videoPath = path.join(dir, "clip.mp4");
+    await run("ffmpeg", [
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=red:s=320x240:d=2",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=blue:s=320x240:d=2",
+      "-filter_complex",
+      "[0:v][1:v]concat=n=2:v=1:a=0",
+      "-c:v",
+      "libx264",
+      videoPath,
+    ]);
+    const frames = await extractFrames(videoPath, path.join(dir, "frames"));
+    expect(frames.length).toBeGreaterThanOrEqual(3);
+    expect(frames.length).toBeLessThanOrEqual(16);
   });
 });
 

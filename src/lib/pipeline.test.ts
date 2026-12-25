@@ -10,6 +10,7 @@ const missingKeyNames = vi.fn(() => [] as string[]);
 const transcribeAudio = vi.fn();
 const transcribeAudioFiles = vi.fn();
 const readFrameText = vi.fn();
+const readFramesText = vi.fn();
 
 vi.mock("./fetch-post", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./fetch-post")>();
@@ -24,6 +25,7 @@ vi.mock("./openai", () => ({
   transcribeAudio: (...args: unknown[]) => transcribeAudio(...args),
   transcribeAudioFiles: (...args: unknown[]) => transcribeAudioFiles(...args),
   readFrameText: (...args: unknown[]) => readFrameText(...args),
+  readFramesText: (...args: unknown[]) => readFramesText(...args),
 }));
 
 vi.mock("./search", () => ({
@@ -62,6 +64,7 @@ describe("pipeline transcript confirmation", () => {
     transcribeAudio.mockReset();
     transcribeAudioFiles.mockReset();
     readFrameText.mockReset();
+    readFramesText.mockReset();
     missingKeyNames.mockReturnValue([]);
     completeJson.mockImplementation(async (_system: string, user: string) => {
       if (user.includes("intent-review")) {
@@ -81,29 +84,34 @@ describe("pipeline transcript confirmation", () => {
           ],
         };
       }
-      if (user.includes('"overall"') || user.includes("intentReview")) {
+      if (user.includes('"intent"') && !user.includes("intent-review")) {
         return {
           summary: "The boil-notice claim is supported by the city notice.",
           overall: "supported",
           limitations: [],
         };
       }
-      if (user.includes('"claim"')) {
+      if (user.includes('"claims"') && user.includes("sources")) {
         return {
-          claim: "Officials issued a boil notice after a pipe failure at the city reservoir last night.",
-          isThreatClaim: false,
-          verdict: "supported",
-          explanation: "The city notice matches the claim.",
-          sources: [
+          findings: [
             {
-              title: "City boil notice",
-              url: "https://example.com/boil-notice",
-              snippet: "Officials issued a boil notice.",
+              id: "claim-1",
+              claim: "Officials issued a boil notice after a pipe failure at the city reservoir last night.",
+              isThreatClaim: false,
+              verdict: "supported",
+              explanation: "The city notice matches the claim.",
+              sources: [
+                {
+                  title: "City boil notice",
+                  url: "https://example.com/boil-notice",
+                  snippet: "Officials issued a boil notice.",
+                },
+              ],
+              sourceStance: "mainstream",
+              contradictions: [],
+              persuasionTactics: [],
             },
           ],
-          sourceStance: "mainstream",
-          contradictions: [],
-          persuasionTactics: [],
         };
       }
       if (user.includes("Officials issued a boil notice")) {
@@ -181,7 +189,8 @@ describe("pipeline transcript confirmation", () => {
     expect(job?.report?.overall).toBe("supported");
     expect(job?.steps.some((step) => step.id === "review_intent" && step.state === "done")).toBe(true);
     expect(completeJson).toHaveBeenCalled();
-    expect(searchClaim).toHaveBeenCalled();
+    expect(searchClaim).toHaveBeenCalledTimes(1);
+    expect(searchClaim.mock.calls[0]?.[1]).toMatchObject({ claimId: "claim-1" });
   });
 
   it("asks for a screen recording when the fetch fails and no text was acquired", async () => {

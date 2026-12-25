@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { combineTranscript } from "./transcript";
+import { collectOnScreenText, combineTranscript } from "./transcript";
 
 describe("combineTranscript", () => {
   it("keeps audio and on-screen text in one labeled transcript", () => {
@@ -15,5 +15,23 @@ describe("combineTranscript", () => {
 
   it("returns an empty transcript when every source is blank", () => {
     expect(combineTranscript({}).text).toBe("");
+  });
+
+  it("keeps later on-screen lines that OCR actually returned", () => {
+    const onScreen = collectOnScreenText([
+      "5 SATANIC TECH BRANDS\nIN YOUR HOME",
+      "HERE IS WHAT IT ACTUALLY SAID,",
+      "SENT TO A THIRD PARTY.",
+      "YOUR ENEMY THE DEVIL\nPROWLS AROUND LIKE",
+    ]);
+    const combined = combineTranscript({
+      audioText: "Tonight we are counting down five tech brands.",
+      onScreenText: onScreen,
+    });
+    expect(combined.text).toContain("[On-screen text]");
+    expect(combined.text).toContain("5 SATANIC TECH BRANDS");
+    expect(combined.text).toContain("SENT TO A THIRD PARTY.");
+    expect(combined.text).toContain("YOUR ENEMY THE DEVIL");
+    expect(combined.text).toContain("PROWLS AROUND LIKE");
   });
 });

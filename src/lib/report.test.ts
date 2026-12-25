@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  compactSources,
+  compactTranscript,
   normalizeClaimFinding,
   normalizeReport,
+  shortReportView,
   validateReport,
 } from "./report";
 import type { ClaimDraft } from "./types";
@@ -128,6 +131,69 @@ describe("report structure", () => {
     expect(report.claims[0].verdict).toBe("supported");
     expect(report.intentReview.contextChangesImpression).toBe("yes");
     expect(report.intentReview.evidenceSupportsImpression).toBe("no");
+  });
+
+  it("builds a short report with the overall reading, claim results, and intended belief", () => {
+    const finding = normalizeClaimFinding(
+      draft,
+      {
+        verdict: "contradicted",
+        explanation: "The city notice describes a pipe failure and a boil notice, not poisoning.",
+        sources: [source],
+        sourceStance: "mainstream",
+        contradictions: ["No poison was reported in the official notice."],
+        persuasionTactics: ["fear"],
+        isThreatClaim: true,
+        threat: {
+          assessment: "exaggerated",
+          confidence: "medium",
+          explanation: "A boil notice is a real precaution, but the poisoning claim is not supported.",
+        },
+      },
+      [source],
+    );
+    const report = normalizeReport(
+      { summary: "The poisoning claim is contradicted by the city notice.", overall: "contradicted" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The post asks the reader to believe the water was poisoned.",
+        howClaimsCreateImpression: "The wording presents a pipe failure as deliberate poisoning.",
+        contextChangesImpression: "yes",
+        fullerContext: "The city notice describes a boil notice after a pipe failure, not poisoning.",
+        evidenceSupportsImpression: "no",
+        carefulReaderChecks: ["Read the city notice in full."],
+        sources: [source],
+      },
+    );
+    const short = shortReportView(report);
+    expect(short.overall).toBe("contradicted");
+    expect(short.summary).toMatch(/contradicted/i);
+    expect(short.claims).toEqual([
+      {
+        id: "claim-1",
+        claim: finding.claim,
+        verdict: "contradicted",
+      },
+    ]);
+    expect(short.asksReaderToBelieve).toMatch(/water was poisoned/i);
+    expect(short).not.toHaveProperty("limitations");
+  });
+
+  it("shortens transcript and source snippets before later model prompts", () => {
+    expect(compactTranscript("one   two\nthree")).toBe("one two three");
+    expect(compactTranscript("a".repeat(50), 10).endsWith("…")).toBe(true);
+    const compacted = compactSources(
+      [
+        {
+          title: "City boil notice",
+          url: "https://example.com/boil-notice",
+          snippet: "x".repeat(400),
+        },
+      ],
+      1,
+    );
+    expect(compacted[0].snippet.length).toBeLessThan(200);
   });
 
   it("rejects a report that is missing required fields", () => {

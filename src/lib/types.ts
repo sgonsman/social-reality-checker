@@ -93,6 +93,11 @@ export interface CombinedTranscript {
   sections: TranscriptSection[];
 }
 
+export interface ApiUsage {
+  openai: number;
+  tavily: number;
+}
+
 export interface ClaimDraft {
   id: string;
   text: string;
@@ -115,4 +120,5 @@ export interface JobRecord {
   claims?: ClaimDraft[];
   report?: FactCheckReport;
   error?: string;
+  apiUsage?: ApiUsage;
 }

@@ -13,6 +13,7 @@ This phase stays on your computer. There are no accounts, sharing links, or publ
 5. Splits the transcript into claims and researches each one from public web sources.
 6. Reports what is supported, contradicted, mixed, or still unclear. Threat claims get a separate reading: real concern, exaggerated, safe to ignore, or unclear, with a confidence level.
 7. Separately reviews what the post asks the reader to believe, even when the quoted facts are accurate or partly accurate. It says whether fuller context changes that impression, whether the evidence supports the impression, and what a careful reader should still check.
+8. Shows a short report first: the overall reading, each main claim result, and what the post asks the reader to believe. Expand the full report for claim detail, sources, context, and the rest of the intent review. The transcript stays visible.
 
 ## Setup
 
@@ -183,7 +184,7 @@ Optional overrides:
 npm test
 ```
 
-The tests cover claim splitting, transcript combining, fetch-block detection, transcript confirmation when a video is missing, report structure, the separate intent review, upload size checks, and audio compression for transcription. They do not call live APIs.
+The tests cover claim splitting, transcript combining, fetch-block detection, transcript confirmation when a video is missing, report structure, the short report view, the separate intent review, upload size checks, frame sampling across a recording, batched on-screen text parsing, per-job API call counts, and audio compression for transcription. They do not call live APIs.
 
 ## Limits
 

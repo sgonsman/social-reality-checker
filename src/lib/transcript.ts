@@ -21,6 +21,11 @@ function uniqueLines(text: string): string {
   return lines.join("\n").trim();
 }
 
+/** Keep every distinct on-screen line that OCR actually returned. */
+export function collectOnScreenText(chunks: string[]): string {
+  return uniqueLines(chunks.filter((chunk) => chunk.trim()).join("\n"));
+}
+
 export function combineTranscript(input: {
   audioText?: string;
   onScreenText?: string;
@@ -28,7 +33,7 @@ export function combineTranscript(input: {
 }): CombinedTranscript {
   const sections: TranscriptSection[] = [];
   const audio = cleanBlock(input.audioText ?? "");
-  const onScreen = uniqueLines(input.onScreenText ?? "");
+  const onScreen = collectOnScreenText([input.onScreenText ?? ""]);
   const page = cleanBlock(input.pageText ?? "");
 
   if (audio) sections.push({ kind: "audio", text: audio });

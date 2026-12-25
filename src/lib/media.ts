@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  MAX_OCR_FRAMES,
   TRANSCRIBE_MAX_BYTES,
   TRANSCRIBE_MAX_CHUNK_SECONDS,
 } from "./limits";
@@ -230,28 +231,54 @@ export async function prepareAudioForTranscription(
   throw new Error("The recording audio could not be split into pieces small enough to transcribe.");
 }
 
+export function planFrameCapture(
+  durationSeconds: number,
+  maxFrames = MAX_OCR_FRAMES,
+): { interval: number; maxFrames: number } {
+  const duration = Math.max(durationSeconds, 1);
+  const cap = Math.max(1, maxFrames);
+  if (duration <= cap) {
+    return { interval: 1, maxFrames: Math.max(1, Math.ceil(duration)) };
+  }
+  return { interval: duration / cap, maxFrames: cap };
+}
+
+export function selectEvenly<T>(items: T[], max: number): T[] {
+  if (max <= 0) return [];
+  if (items.length <= max) return items;
+  if (max === 1) return [items[0]];
+  const picked: T[] = [];
+  const last = items.length - 1;
+  for (let index = 0; index < max; index += 1) {
+    const at = Math.round((index * last) / (max - 1));
+    const item = items[at];
+    if (picked[picked.length - 1] !== item) picked.push(item);
+  }
+  return picked;
+}
+
 export async function extractFrames(videoPath: string, framesDir: string): Promise<string[]> {
   await fs.mkdir(framesDir, { recursive: true });
   const duration = await probeDurationSeconds(videoPath);
-  const interval = duration > 40 ? 4 : duration > 16 ? 2 : 1;
+  const plan = planFrameCapture(duration);
   const pattern = path.join(framesDir, "frame-%03d.jpg");
   await run("ffmpeg", [
     "-y",
     "-i",
     videoPath,
     "-vf",
-    `fps=1/${interval},scale=960:-2`,
+    `fps=1/${plan.interval},scale=720:-2`,
     "-frames:v",
-    "12",
+    String(plan.maxFrames),
     "-q:v",
-    "3",
+    "4",
     pattern,
   ]);
   const files = (await fs.readdir(framesDir))
     .filter((name) => name.endsWith(".jpg"))
     .sort()
     .map((name) => path.join(framesDir, name));
-  return files;
+  return selectEvenly(files, plan.maxFrames);
 }
 
 export function extensionFor(filename: string, contentType: string): string {
