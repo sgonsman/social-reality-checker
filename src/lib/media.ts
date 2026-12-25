@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  TRANSCRIBE_MAX_BYTES,
+  TRANSCRIBE_MAX_CHUNK_SECONDS,
+} from "./limits";
 
 function run(command: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -44,26 +48,186 @@ export async function probeDurationSeconds(filePath: string): Promise<number> {
   return Number.isFinite(duration) ? duration : 0;
 }
 
+export async function fileSizeBytes(filePath: string): Promise<number> {
+  const stat = await fs.stat(filePath);
+  return stat.size;
+}
+
+export function planTranscriptionChunks(input: {
+  durationSeconds: number;
+  fileBytes: number;
+  maxBytes?: number;
+  maxChunkSeconds?: number;
+}): { needsSplit: boolean; chunkSeconds: number } {
+  const maxBytes = input.maxBytes ?? TRANSCRIBE_MAX_BYTES;
+  const maxChunkSeconds = input.maxChunkSeconds ?? TRANSCRIBE_MAX_CHUNK_SECONDS;
+  const duration = Math.max(input.durationSeconds, 1);
+  if (input.fileBytes <= maxBytes && duration <= maxChunkSeconds) {
+    return { needsSplit: false, chunkSeconds: duration };
+  }
+  const bytesPerSecond = input.fileBytes / duration;
+  const bySize = Math.floor((maxBytes * 0.9) / Math.max(bytesPerSecond, 1));
+  const chunkSeconds = Math.max(15, Math.min(maxChunkSeconds, bySize || maxChunkSeconds));
+  return { needsSplit: true, chunkSeconds };
+}
+
+async function encodeSpeechAudio(videoPath: string, audioPath: string, codecArgs: string[]): Promise<boolean> {
+  try {
+    await run("ffmpeg", ["-y", "-i", videoPath, "-vn", "-ac", "1", "-ar", "16000", ...codecArgs, audioPath]);
+    const size = await fileSizeBytes(audioPath);
+    return size > 256;
+  } catch {
+    return false;
+  }
+}
+
 export async function extractAudio(videoPath: string, audioPath: string): Promise<boolean> {
+  const ext = path.extname(audioPath).toLowerCase();
+  if (ext === ".wav") {
+    return encodeSpeechAudio(videoPath, audioPath, ["-c:a", "pcm_s16le"]);
+  }
+  if (ext === ".m4a") {
+    return encodeSpeechAudio(videoPath, audioPath, ["-c:a", "aac", "-b:a", "48k"]);
+  }
+  if (await encodeSpeechAudio(videoPath, audioPath, ["-c:a", "libmp3lame", "-b:a", "48k"])) {
+    return true;
+  }
+  const m4aPath = audioPath.replace(/\.[^.]+$/, ".m4a");
+  if (await encodeSpeechAudio(videoPath, m4aPath, ["-c:a", "aac", "-b:a", "48k"])) {
+    return true;
+  }
+  return encodeSpeechAudio(videoPath, audioPath.replace(/\.[^.]+$/, ".wav"), ["-c:a", "pcm_s16le"]);
+}
+
+async function splitAudioFile(
+  audioPath: string,
+  outputDir: string,
+  chunkSeconds: number,
+): Promise<string[]> {
+  await fs.mkdir(outputDir, { recursive: true });
+  const ext = path.extname(audioPath) || ".mp3";
+  const pattern = path.join(outputDir, `chunk-%03d${ext}`);
+  await run("ffmpeg", [
+    "-y",
+    "-i",
+    audioPath,
+    "-f",
+    "segment",
+    "-segment_time",
+    String(chunkSeconds),
+    "-reset_timestamps",
+    "1",
+    "-c",
+    "copy",
+    pattern,
+  ]);
+  return (await fs.readdir(outputDir))
+    .filter((name) => name.startsWith("chunk-") && name.endsWith(ext))
+    .sort()
+    .map((name) => path.join(outputDir, name));
+}
+
+async function recompressSpeechAudio(inputPath: string, outputPath: string): Promise<void> {
   try {
     await run("ffmpeg", [
       "-y",
       "-i",
-      videoPath,
-      "-vn",
+      inputPath,
       "-ac",
       "1",
       "-ar",
       "16000",
       "-c:a",
-      "pcm_s16le",
-      audioPath,
+      "libmp3lame",
+      "-b:a",
+      "32k",
+      outputPath,
     ]);
-    const stat = await fs.stat(audioPath);
-    return stat.size > 44;
   } catch {
-    return false;
+    await run("ffmpeg", [
+      "-y",
+      "-i",
+      inputPath,
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "32k",
+      outputPath,
+    ]);
   }
+}
+
+export interface PreparedTranscriptionAudio {
+  hasAudio: boolean;
+  chunks: string[];
+  compressedBytes: number;
+  split: boolean;
+}
+
+export async function prepareAudioForTranscription(
+  videoPath: string,
+  workDir: string,
+): Promise<PreparedTranscriptionAudio> {
+  const mp3Path = path.join(workDir, "audio.mp3");
+  const extracted = await extractAudio(videoPath, mp3Path);
+  if (!extracted) {
+    return { hasAudio: false, chunks: [], compressedBytes: 0, split: false };
+  }
+
+  let audioPath = mp3Path;
+  const candidates = [mp3Path, path.join(workDir, "audio.m4a"), path.join(workDir, "audio.wav")];
+  let found = "";
+  for (const candidate of candidates) {
+    try {
+      const size = await fileSizeBytes(candidate);
+      if (size > 256) {
+        found = candidate;
+        break;
+      }
+    } catch {
+      // try the next compressed or wav fallback
+    }
+  }
+  if (!found) {
+    return { hasAudio: false, chunks: [], compressedBytes: 0, split: false };
+  }
+  audioPath = found;
+
+  let bytes = await fileSizeBytes(audioPath);
+  if (bytes > TRANSCRIBE_MAX_BYTES) {
+    const tighter = path.join(workDir, "audio-small.mp3");
+    await recompressSpeechAudio(audioPath, tighter);
+    audioPath = tighter;
+    bytes = await fileSizeBytes(audioPath);
+  }
+
+  const duration = await probeDurationSeconds(audioPath);
+  let plan = planTranscriptionChunks({ durationSeconds: duration, fileBytes: bytes });
+  if (!plan.needsSplit) {
+    if (bytes > TRANSCRIBE_MAX_BYTES) {
+      throw new Error("The extracted audio is still larger than the speech-to-text file limit.");
+    }
+    return { hasAudio: true, chunks: [audioPath], compressedBytes: bytes, split: false };
+  }
+
+  let chunkSeconds = plan.chunkSeconds;
+  let chunks: string[] = [];
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const chunkDir = path.join(workDir, `audio-chunks-${attempt}`);
+    chunks = await splitAudioFile(audioPath, chunkDir, chunkSeconds);
+    if (chunks.length === 0) break;
+    const sizes = await Promise.all(chunks.map((chunk) => fileSizeBytes(chunk)));
+    if (sizes.every((size) => size <= TRANSCRIBE_MAX_BYTES)) {
+      return { hasAudio: true, chunks, compressedBytes: bytes, split: true };
+    }
+    chunkSeconds = Math.max(15, Math.floor(chunkSeconds / 2));
+  }
+
+  throw new Error("The recording audio could not be split into pieces small enough to transcribe.");
 }
 
 export async function extractFrames(videoPath: string, framesDir: string): Promise<string[]> {

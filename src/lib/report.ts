@@ -2,7 +2,10 @@ import type {
   ClaimDraft,
   ClaimFinding,
   Confidence,
+  ContextChange,
   FactCheckReport,
+  ImpressionSupport,
+  IntentReview,
   SourceCitation,
   SourceStance,
   ThreatAssessment,
@@ -20,6 +23,8 @@ const THREATS: ThreatAssessment[] = [
   "unclear",
 ];
 const CONFIDENCE: Confidence[] = ["low", "medium", "high"];
+const CONTEXT_CHANGE: ContextChange[] = ["yes", "no", "unclear"];
+const IMPRESSION_SUPPORT: ImpressionSupport[] = ["yes", "partly", "no", "unclear"];
 
 export const ALLOWED_TACTICS = [
   "fear",
@@ -137,6 +142,55 @@ export function normalizeClaimFinding(
   return finding;
 }
 
+export function fallbackIntentReview(claims: ClaimFinding[]): IntentReview {
+  const sources = mergeClaimSources(claims);
+  return {
+    inferredImpression:
+      "The post's intended takeaway was not reviewed separately from the claim-by-claim findings.",
+    howClaimsCreateImpression:
+      "The available transcript and claim findings were not enough to describe the impression the post is trying to create.",
+    contextChangesImpression: "unclear",
+    fullerContext:
+      "Fuller remarks, surrounding statements, or the original setting were not reviewed in this run.",
+    evidenceSupportsImpression: "unclear",
+    carefulReaderChecks: [
+      "Read the original post or the full remarks, not only a short clip or excerpt.",
+      "Check whether surrounding statements change the meaning of an accurate quote.",
+      "Compare the impression left by the post with the cited sources.",
+    ],
+    sources,
+  };
+}
+
+export function mergeClaimSources(claims: ClaimFinding[]): SourceCitation[] {
+  return normalizeSources(claims.flatMap((claim) => claim.sources));
+}
+
+export function normalizeIntentReview(raw: unknown, claims: ClaimFinding[]): IntentReview {
+  const fallback = fallbackIntentReview(claims);
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const sources = normalizeSources(record.sources);
+  const checks = asStringArray(record.carefulReaderChecks);
+  return {
+    inferredImpression: asString(record.inferredImpression) || fallback.inferredImpression,
+    howClaimsCreateImpression:
+      asString(record.howClaimsCreateImpression) || fallback.howClaimsCreateImpression,
+    contextChangesImpression: oneOf(
+      record.contextChangesImpression,
+      CONTEXT_CHANGE,
+      fallback.contextChangesImpression,
+    ),
+    fullerContext: asString(record.fullerContext) || fallback.fullerContext,
+    evidenceSupportsImpression: oneOf(
+      record.evidenceSupportsImpression,
+      IMPRESSION_SUPPORT,
+      fallback.evidenceSupportsImpression,
+    ),
+    carefulReaderChecks: checks.length > 0 ? checks : fallback.carefulReaderChecks,
+    sources: sources.length > 0 ? sources : fallback.sources,
+  };
+}
+
 export function overallVerdict(claims: ClaimFinding[]): Verdict {
   if (claims.length === 0) return "unclear";
   const set = new Set(claims.map((claim) => claim.verdict));
@@ -147,7 +201,12 @@ export function overallVerdict(claims: ClaimFinding[]): Verdict {
   return "unclear";
 }
 
-export function normalizeReport(raw: unknown, claims: ClaimFinding[], limitations: string[]): FactCheckReport {
+export function normalizeReport(
+  raw: unknown,
+  claims: ClaimFinding[],
+  limitations: string[],
+  intentRaw?: unknown,
+): FactCheckReport {
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const summary =
     asString(record.summary) ||
@@ -158,6 +217,7 @@ export function normalizeReport(raw: unknown, claims: ClaimFinding[], limitation
     summary,
     overall: oneOf(record.overall, VERDICTS, overallVerdict(claims)),
     claims,
+    intentReview: normalizeIntentReview(intentRaw ?? record.intentReview, claims),
     limitations: [...new Set([...limitations, ...asStringArray(record.limitations)])],
   };
 }
@@ -184,6 +244,7 @@ export function validateReport(report: unknown): ReportIssue[] {
   if (!Array.isArray(record.limitations)) {
     issues.push({ path: "limitations", message: "Limitations must be an array." });
   }
+  issues.push(...validateIntentReview(record.intentReview));
 
   record.claims.forEach((claim, index) => {
     const path = `claims[${index}]`;
@@ -251,5 +312,62 @@ export function validateReport(report: unknown): ReportIssue[] {
     }
   });
 
+  return issues;
+}
+
+function validateIntentReview(value: unknown): ReportIssue[] {
+  const issues: ReportIssue[] = [];
+  if (!value || typeof value !== "object") {
+    return [{ path: "intentReview", message: "Intent review is required." }];
+  }
+  const review = value as Record<string, unknown>;
+  if (!asString(review.inferredImpression)) {
+    issues.push({ path: "intentReview.inferredImpression", message: "Inferred impression is required." });
+  }
+  if (!asString(review.howClaimsCreateImpression)) {
+    issues.push({
+      path: "intentReview.howClaimsCreateImpression",
+      message: "How the claims create the impression is required.",
+    });
+  }
+  if (!CONTEXT_CHANGE.includes(review.contextChangesImpression as ContextChange)) {
+    issues.push({
+      path: "intentReview.contextChangesImpression",
+      message: "Context-change reading is invalid.",
+    });
+  }
+  if (!asString(review.fullerContext)) {
+    issues.push({ path: "intentReview.fullerContext", message: "Fuller context is required." });
+  }
+  if (!IMPRESSION_SUPPORT.includes(review.evidenceSupportsImpression as ImpressionSupport)) {
+    issues.push({
+      path: "intentReview.evidenceSupportsImpression",
+      message: "Impression-support reading is invalid.",
+    });
+  }
+  if (!Array.isArray(review.carefulReaderChecks) || asStringArray(review.carefulReaderChecks).length === 0) {
+    issues.push({
+      path: "intentReview.carefulReaderChecks",
+      message: "At least one careful-reader check is required.",
+    });
+  }
+  if (!Array.isArray(review.sources)) {
+    issues.push({ path: "intentReview.sources", message: "Intent-review sources must be an array." });
+  } else {
+    review.sources.forEach((source, sourceIndex) => {
+      const sourcePath = `intentReview.sources[${sourceIndex}]`;
+      if (!source || typeof source !== "object") {
+        issues.push({ path: sourcePath, message: "Source must be an object." });
+        return;
+      }
+      const citation = source as Record<string, unknown>;
+      if (!asString(citation.title)) {
+        issues.push({ path: `${sourcePath}.title`, message: "Source title is required." });
+      }
+      if (!isHttpUrl(asString(citation.url))) {
+        issues.push({ path: `${sourcePath}.url`, message: "Source URL must be http or https." });
+      }
+    });
+  }
   return issues;
 }

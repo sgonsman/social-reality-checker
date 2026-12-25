@@ -16,6 +16,7 @@ export type PipelineStepId =
   | "combine"
   | "split_claims"
   | "research"
+  | "review_intent"
   | "report";
 
 export type StepState = "pending" | "active" | "done" | "skipped" | "failed";
@@ -35,6 +36,8 @@ export type ThreatAssessment =
   | "safe_to_ignore"
   | "unclear";
 export type Confidence = "low" | "medium" | "high";
+export type ContextChange = "yes" | "no" | "unclear";
+export type ImpressionSupport = "yes" | "partly" | "no" | "unclear";
 
 export interface SourceCitation {
   title: string;
@@ -47,6 +50,16 @@ export interface ThreatFinding {
   assessment: ThreatAssessment;
   confidence: Confidence;
   explanation: string;
+}
+
+export interface IntentReview {
+  inferredImpression: string;
+  howClaimsCreateImpression: string;
+  contextChangesImpression: ContextChange;
+  fullerContext: string;
+  evidenceSupportsImpression: ImpressionSupport;
+  carefulReaderChecks: string[];
+  sources: SourceCitation[];
 }
 
 export interface ClaimFinding {
@@ -66,6 +79,7 @@ export interface FactCheckReport {
   summary: string;
   overall: Verdict;
   claims: ClaimFinding[];
+  intentReview: IntentReview;
   limitations: string[];
 }
 

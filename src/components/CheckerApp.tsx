@@ -2,7 +2,14 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import type { RequiredKey } from "@/lib/env";
-import type { FactCheckReport, JobRecord, Verdict } from "@/lib/types";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, uploadTooLargeMessage } from "@/lib/limits";
+import type {
+  ContextChange,
+  FactCheckReport,
+  ImpressionSupport,
+  JobRecord,
+  Verdict,
+} from "@/lib/types";
 
 const VERDICT_LABEL: Record<Verdict, string> = {
   supported: "Supported",
@@ -17,6 +24,25 @@ const THREAT_LABEL = {
   safe_to_ignore: "Safe to ignore",
   unclear: "Unclear",
 } as const;
+
+const CONTEXT_CHANGE_LABEL: Record<ContextChange, string> = {
+  yes: "Yes, fuller context changes the impression",
+  no: "No, fuller context does not change the impression",
+  unclear: "Unclear whether fuller context changes the impression",
+};
+
+const IMPRESSION_SUPPORT_LABEL: Record<ImpressionSupport, string> = {
+  yes: "The evidence supports this impression",
+  partly: "The evidence partly supports this impression",
+  no: "The evidence does not support this impression",
+  unclear: "It is unclear whether the evidence supports this impression",
+};
+
+function recordingSizeError(file: File | null): string {
+  if (!file) return "Choose a screen recording to upload.";
+  if (file.size > MAX_UPLOAD_BYTES) return uploadTooLargeMessage();
+  return "";
+}
 
 function verdictClass(verdict: Verdict): string {
   if (verdict === "supported") return "bg-emerald-100 text-emerald-950";
@@ -75,15 +101,16 @@ export function CheckerApp({
 
   async function uploadRecordingForJob() {
     if (!job) return;
-    if (!confirmFile) {
-      setError("Choose a screen recording to upload.");
+    const sizeError = recordingSizeError(confirmFile);
+    if (sizeError) {
+      setError(sizeError);
       return;
     }
     setError("");
     setSubmitting(true);
     try {
       const form = new FormData();
-      form.set("video", confirmFile);
+      form.set("video", confirmFile as File);
       const response = await fetch(`/api/jobs/${job.id}/recording`, { method: "POST", body: form });
       const body = await response.json();
       if (!response.ok) {
@@ -111,11 +138,12 @@ export function CheckerApp({
       }
       form.set("url", url.trim());
     } else {
-      if (!file) {
-        setError("Choose a screen recording to upload.");
+      const sizeError = recordingSizeError(file);
+      if (sizeError) {
+        setError(sizeError);
         return;
       }
-      form.set("video", file);
+      form.set("video", file as File);
     }
     setSubmitting(true);
     try {
@@ -216,7 +244,7 @@ export function CheckerApp({
               className="block w-full text-sm"
             />
             <span className="block text-sm text-stone-600">
-              mp4, webm, mov, or mkv. Up to 100 MB. Use this when a site blocks automated fetch.
+              mp4, webm, mov, or mkv. Up to {MAX_UPLOAD_LABEL}. Use this when a site blocks automated fetch.
             </span>
           </label>
         )}
@@ -263,6 +291,7 @@ export function CheckerApp({
                 }}
                 className="mt-3 block w-full text-sm"
               />
+              <p className="mt-2 text-sm text-stone-600">mp4, webm, mov, or mkv. Up to {MAX_UPLOAD_LABEL}.</p>
               <button
                 type="button"
                 disabled={busy}
@@ -350,6 +379,53 @@ function ReportView({ report }: { report: FactCheckReport }) {
           </span>
         </div>
         <p className="mt-3 text-lg leading-8">{report.summary}</p>
+        <p className="mt-3 text-sm text-stone-600">
+          This verdict is about the claims. The next section reviews what the post asks the reader to believe.
+        </p>
+      </div>
+
+      <div className="rounded-2xl border border-line bg-card p-5">
+        <h2 className="font-display text-2xl">What this post asks the reader to believe</h2>
+        <p className="mt-2 text-sm text-stone-600">
+          This reading is separate from whether each claim is supported, contradicted, mixed, or unclear.
+        </p>
+        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">Inferred impression</h3>
+        <p className="mt-1 leading-7 text-stone-800">{report.intentReview.inferredImpression}</p>
+        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+          How the claims create that impression
+        </h3>
+        <p className="mt-1 leading-7 text-stone-800">{report.intentReview.howClaimsCreateImpression}</p>
+        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">Fuller context</h3>
+        <p className="mt-1 font-medium text-stone-800">
+          {CONTEXT_CHANGE_LABEL[report.intentReview.contextChangesImpression]}
+        </p>
+        <p className="mt-1 leading-7 text-stone-800">{report.intentReview.fullerContext}</p>
+        <p className="mt-3 leading-7 text-stone-800">
+          {IMPRESSION_SUPPORT_LABEL[report.intentReview.evidenceSupportsImpression]}
+        </p>
+        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+          What a careful reader should still check
+        </h3>
+        <ul className="mt-1 list-disc pl-5">
+          {report.intentReview.carefulReaderChecks.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+        {report.intentReview.sources.length > 0 && (
+          <div className="mt-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Context sources</h3>
+            <ul className="mt-2 space-y-2">
+              {report.intentReview.sources.map((source) => (
+                <li key={source.url}>
+                  <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
+                    {source.title}
+                  </a>
+                  {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       {report.claims.map((claim) => (
