@@ -1,24 +1,12 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { createJob } from "@/lib/jobs";
-import { extensionFor } from "@/lib/media";
 import { runPipeline } from "@/lib/pipeline";
 import { initialSteps } from "@/lib/steps";
-import { ensureJobDir } from "@/lib/workdir";
+import { saveUpload, uploadError } from "@/lib/upload";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
-
-const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
-const ALLOWED_TYPES = new Set([
-  "video/mp4",
-  "video/webm",
-  "video/quicktime",
-  "video/x-matroska",
-  "application/octet-stream",
-]);
 
 export async function POST(request: Request) {
   const form = await request.formData();
@@ -51,17 +39,9 @@ export async function POST(request: Request) {
   let uploadType: string | undefined;
 
   if (inputKind === "upload" && upload instanceof File) {
-    if (upload.size > MAX_UPLOAD_BYTES) {
-      return NextResponse.json({ error: "The recording is larger than 100 MB." }, { status: 400 });
-    }
-    if (upload.type && !ALLOWED_TYPES.has(upload.type) && !upload.name.match(/\.(mp4|webm|mov|mkv|m4v)$/i)) {
-      return NextResponse.json({ error: "Upload an mp4, webm, mov, or mkv screen recording." }, { status: 400 });
-    }
-    const dir = await ensureJobDir(id);
-    uploadName = upload.name || "recording.mp4";
-    uploadType = upload.type || "video/mp4";
-    uploadPath = path.join(dir, `upload${extensionFor(uploadName, uploadType)}`);
-    await fs.writeFile(uploadPath, Buffer.from(await upload.arrayBuffer()));
+    const invalid = uploadError(upload);
+    if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+    ({ uploadPath, uploadName, uploadType } = await saveUpload(id, upload));
   }
 
   const job = createJob({

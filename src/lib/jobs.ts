@@ -9,10 +9,17 @@ function jobFile(id: string): string {
   return path.join(jobDir(id), "job.json");
 }
 
+function stamp(job: JobRecord): JobRecord {
+  return { ...job, updatedAt: new Date().toISOString() };
+}
+
 function persist(job: JobRecord) {
   const dir = jobDir(job.id);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(jobFile(job.id), JSON.stringify(job));
+  const target = jobFile(job.id);
+  const temp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(job));
+  fs.renameSync(temp, target);
 }
 
 function load(id: string): JobRecord | undefined {
@@ -25,23 +32,27 @@ function load(id: string): JobRecord | undefined {
 }
 
 export function createJob(job: JobRecord): JobRecord {
-  jobs.set(job.id, job);
-  persist(job);
-  return job;
+  const next = stamp(job);
+  jobs.set(next.id, next);
+  persist(next);
+  return next;
 }
 
 export function getJob(id: string): JobRecord | undefined {
-  const cached = jobs.get(id);
-  if (cached) return cached;
+  // Next.js can keep a separate in-memory Map per route module. Always prefer
+  // the persisted job.json so a status read sees pipeline writes.
   const stored = load(id);
-  if (stored) jobs.set(id, stored);
-  return stored;
+  if (stored) {
+    jobs.set(id, stored);
+    return stored;
+  }
+  return jobs.get(id);
 }
 
 export function updateJob(id: string, patch: Partial<JobRecord>): JobRecord | undefined {
   const current = getJob(id);
   if (!current) return undefined;
-  const next = { ...current, ...patch };
+  const next = stamp({ ...current, ...patch });
   jobs.set(id, next);
   persist(next);
   return next;

@@ -12,5 +12,7 @@ export async function GET(
   if (!job) {
     return NextResponse.json({ error: "That job was not found. Local jobs last only while the app is running." }, { status: 404 });
   }
-  return NextResponse.json(job);
+  return NextResponse.json(job, {
+    headers: { "Cache-Control": "no-store" },
+  });
 }

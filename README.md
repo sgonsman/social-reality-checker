@@ -7,10 +7,11 @@ This phase stays on your computer. There are no accounts, sharing links, or publ
 ## What it does
 
 1. Tries a normal HTTP fetch of the post URL.
-2. If the site blocks automated access, asks you to upload a screen recording. It does not bypass CAPTCHAs, login walls, or bot protection.
-3. Transcribes audio and reads on-screen text, then shows the combined transcript.
-4. Splits the transcript into claims and researches each one from public web sources.
-5. Reports what is supported, contradicted, mixed, or still unclear. Threat claims get a separate reading: real concern, exaggerated, safe to ignore, or unclear, with a confidence level.
+2. If the site blocks automated access, or the fetch fails with no usable text, asks you to upload a screen recording. It does not bypass CAPTCHAs, login walls, or bot protection.
+3. If the video is missing, or a later fetch error happens, but some page text was acquired, the app shows that transcript and waits. You can confirm it is OK to use, or upload a screen recording instead.
+4. Transcribes audio and reads on-screen text, then shows the combined transcript.
+5. Splits the transcript into claims and researches each one from public web sources.
+6. Reports what is supported, contradicted, mixed, or still unclear. Threat claims get a separate reading: real concern, exaggerated, safe to ignore, or unclear, with a confidence level.
 
 ## Setup
 
@@ -181,11 +182,11 @@ Optional overrides:
 npm test
 ```
 
-The tests cover claim splitting, transcript combining, fetch-block detection, and report structure. They do not call live APIs.
+The tests cover claim splitting, transcript combining, fetch-block detection, transcript confirmation when a video is missing, and report structure. They do not call live APIs.
 
 ## Limits
 
 - Jobs are kept in a temporary folder while the machine is running. They are not a shared archive.
 - A normal fetch works only when the site returns the page or video to an ordinary request.
 - Research quality depends on the search results and the model. Thin evidence is reported as unclear.
-- Page-only URLs can be checked from readable page text when no video file is available.
+- When no video file is available, readable page text is shown first. The fact-check continues from that text only after you confirm it.
