@@ -23,7 +23,12 @@ function uniqueLines(text: string): string {
 
 /** Keep every distinct on-screen line that OCR actually returned. */
 export function collectOnScreenText(chunks: string[]): string {
-  return uniqueLines(chunks.filter((chunk) => chunk.trim()).join("\n"));
+  return uniqueLines(
+    chunks
+      .map((chunk) => chunk.replace(/\r\n/g, "\n").trim())
+      .filter(Boolean)
+      .join("\n"),
+  );
 }
 
 export function combineTranscript(input: {

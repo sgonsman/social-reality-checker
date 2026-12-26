@@ -117,7 +117,7 @@ export async function transcribeAudioFiles(audioPaths: string[], jobId: string):
 }
 
 const FRAME_OCR_PROMPT =
-  "Read every piece of visible text in these frames: captions, headlines, overlays, stickers, and labels that belong to the post. Return JSON only: {\"frames\":[{\"index\":1,\"text\":\"...\"}]}. Use the frame index from the prompt. Copy the readable text as it appears. If a frame has no readable text, use an empty string. Do not invent words that are not visible.";
+  "Read every piece of visible text that belongs to the post in these frames: captions, headlines, title cards, overlays, stickers, and labels. Keep the line breaks that appear on screen. Return JSON only: {\"frames\":[{\"index\":1,\"text\":\"...\"}]}. Use the 1-based frame index from this request, not the filename number. Copy the readable text as it appears. If a frame has no readable post text, use an empty string. Do not invent words that are not visible. Ignore phone status bars and browser chrome.";
 
 export function chunkFrames<T>(items: T[], size = OCR_BATCH_SIZE): T[][] {
   const batches: T[][] = [];
@@ -132,18 +132,68 @@ async function imageDataUrl(imagePath: string): Promise<string> {
   return `data:image/jpeg;base64,${bytes.toString("base64")}`;
 }
 
+function stripJsonFence(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+}
+
+function ocrIndex(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const match = value.match(/(\d+)/);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+
+function mapOcrFrames(
+  frames: Array<{ index?: unknown; text?: unknown }>,
+  expected: number,
+): string[] {
+  const texts = Array.from({ length: expected }, () => "");
+  const indexed = frames.map((frame, offset) => ({
+    index: ocrIndex(frame.index),
+    text: typeof frame.text === "string" ? frame.text.trim() : "",
+    offset,
+  }));
+  const numeric = indexed.map((frame) => frame.index).filter((index): index is number => index !== null);
+  const usesZeroBased =
+    numeric.length > 0 && numeric.every((index) => index >= 0 && index < expected) && numeric.includes(0);
+  const usesRequestIndexes =
+    numeric.length > 0 && numeric.every((index) => index >= 1 && index <= expected);
+
+  if (usesRequestIndexes || usesZeroBased) {
+    for (const frame of indexed) {
+      const slot = frame.index === null ? frame.offset : usesZeroBased ? frame.index : frame.index - 1;
+      if (slot >= 0 && slot < expected && !texts[slot]) texts[slot] = frame.text;
+    }
+    return texts;
+  }
+
+  if (indexed.length === expected) {
+    return indexed.map((frame) => frame.text);
+  }
+
+  const sorted = [...indexed].sort((left, right) => (left.index ?? left.offset) - (right.index ?? right.offset));
+  sorted.forEach((frame, offset) => {
+    if (offset < expected) texts[offset] = frame.text;
+  });
+  return texts;
+}
+
 export function textFromOcrJson(raw: string, expected: number): string[] {
-  const trimmed = raw.trim();
+  const trimmed = stripJsonFence(raw);
   if (!trimmed) return Array.from({ length: expected }, () => "");
   try {
-    const parsed = JSON.parse(trimmed) as { frames?: { index?: number; text?: string }[]; text?: string };
+    const parsed = JSON.parse(trimmed) as {
+      frames?: Array<{ index?: unknown; text?: unknown }>;
+      text?: string;
+    };
     if (Array.isArray(parsed.frames)) {
-      const byIndex = new Map<number, string>();
-      parsed.frames.forEach((frame, offset) => {
-        const index = typeof frame.index === "number" ? frame.index : offset + 1;
-        byIndex.set(index, typeof frame.text === "string" ? frame.text.trim() : "");
-      });
-      return Array.from({ length: expected }, (_, offset) => byIndex.get(offset + 1) ?? "");
+      return mapOcrFrames(parsed.frames, expected);
     }
     if (typeof parsed.text === "string") {
       return [parsed.text.trim(), ...Array.from({ length: Math.max(0, expected - 1) }, () => "")];
@@ -173,7 +223,7 @@ async function readFrameBatch(imagePaths: string[], jobId: string): Promise<stri
   const config = openaiConfig();
   const content: Array<
     | { type: "text"; text: string }
-    | { type: "image_url"; image_url: { url: string; detail: "low" } }
+    | { type: "image_url"; image_url: { url: string; detail: "high" } }
   > = [
     {
       type: "text",
@@ -185,7 +235,7 @@ async function readFrameBatch(imagePaths: string[], jobId: string): Promise<stri
   for (const imagePath of imagePaths) {
     content.push({
       type: "image_url",
-      image_url: { url: await imageDataUrl(imagePath), detail: "low" },
+      image_url: { url: await imageDataUrl(imagePath), detail: "high" },
     });
   }
 
@@ -206,7 +256,7 @@ async function readFrameBatch(imagePaths: string[], jobId: string): Promise<stri
       body: JSON.stringify({
         model: config.visionModel,
         temperature: 0,
-        max_tokens: 1200,
+        max_tokens: 2400,
         response_format: { type: "json_object" },
         messages: [{ role: "user", content }],
       }),
