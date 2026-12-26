@@ -1,14 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { claimsFromModelJson, splitClaims } from "./claims";
+import { claimsFromModelJson, limitClaims, splitClaims } from "./claims";
 import { confirmationMessage, decideMissingVideo, hasUsableText } from "./confirm";
 import { missingKeyNames } from "./env";
 import { fetchPost, NeedsUploadError } from "./fetch-post";
 import { getJob, updateJob } from "./jobs";
 import { logJob, logJobError, logStep } from "./log";
 import { assertFfmpeg, extractFrames, extensionFor, prepareAudioForTranscription } from "./media";
-import { completeJson, readFrameText, transcribeAudioFiles } from "./openai";
+import { completeJson, readFramesText, transcribeAudioFiles } from "./openai";
 import {
+  compactClaimFindings,
+  compactSources,
+  compactTranscript,
   mergeClaimSources,
   normalizeClaimFinding,
   normalizeIntentReview,
@@ -18,7 +21,7 @@ import {
 } from "./report";
 import { searchClaim } from "./search";
 import { setStep, STEP_LABELS } from "./steps";
-import { combineTranscript } from "./transcript";
+import { collectOnScreenText, combineTranscript } from "./transcript";
 import type {
   ClaimDraft,
   ClaimFinding,
@@ -28,6 +31,7 @@ import type {
   PipelineStepId,
   SourceCitation,
 } from "./types";
+import { logApiUsage, resetApiUsage } from "./usage";
 import { ensureJobDir } from "./workdir";
 
 const CLAIM_SYSTEM = `You split a social-media transcript into distinct factual claims.
@@ -41,19 +45,10 @@ Rules:
 const RESEARCH_SYSTEM = `You are a careful, unbiased fact-checker.
 Use only the supplied sources. Do not invent URLs.
 Return JSON with:
-{
-  "claim": "string",
-  "isThreatClaim": boolean,
-  "verdict": "supported" | "contradicted" | "mixed" | "unclear",
-  "explanation": "plain language, say when evidence is thin, give credit when a claim holds up",
-  "sources": [{"title":"", "url":"", "snippet":""}],
-  "sourceStance": "mainstream" | "fringe" | "mixed" | "unknown",
-  "contradictions": ["..."],
-  "persuasionTactics": [],
-  "threat": {"assessment":"real_concern"|"exaggerated"|"safe_to_ignore"|"unclear","confidence":"low"|"medium"|"high","explanation":"..."}
-}
+{"findings":[{"id":"claim-1","claim":"string","isThreatClaim":false,"verdict":"supported"|"contradicted"|"mixed"|"unclear","explanation":"plain language","sources":[{"title":"","url":"","snippet":""}],"sourceStance":"mainstream"|"fringe"|"mixed"|"unknown","contradictions":[],"persuasionTactics":[],"threat":{"assessment":"real_concern"|"exaggerated"|"safe_to_ignore"|"unclear","confidence":"low"|"medium"|"high","explanation":"..."}}]}
 Rules:
-- Cite only URLs from the supplied sources.
+- Return one finding for each supplied claim id.
+- Cite only URLs from that claim's supplied sources.
 - Name a persuasion tactic only when the transcript and sources show it. Allowed tactics: fear, outrage, missing context, fake authority, false urgency, cherry-picking, scapegoating, us versus them.
 - If sources are thin or off-topic, verdict must be unclear.
 - Include threat only when isThreatClaim is true. Threat assessment is separate from whether the wording is accurate.
@@ -132,6 +127,8 @@ function endJob(
   jobId: string,
   status: Extract<JobStatus, "done" | "error" | "missing_keys" | "needs_upload" | "needs_confirmation">,
 ) {
+  const apiUsage = logApiUsage(jobId);
+  updateJob(jobId, { apiUsage });
   logJob(jobId, `job ended status=${status}`);
 }
 
@@ -161,49 +158,88 @@ async function saveBytes(filePath: string, bytes: Buffer) {
 }
 
 async function readScreenText(framePaths: string[], jobId: string): Promise<string> {
-  const chunks: string[] = [];
-  for (const frame of framePaths) {
-    const text = await readFrameText(frame, jobId);
-    if (text) chunks.push(text);
-  }
-  return chunks.join("\n");
+  const chunks = await readFramesText(framePaths, jobId);
+  return collectOnScreenText(chunks);
 }
 
-async function researchOne(claim: ClaimDraft, jobId: string): Promise<ClaimFinding> {
-  let sources: SourceCitation[] = [];
-  let searchError = "";
-  try {
-    sources = normalizeSources(await searchClaim(claim.text, { jobId, claimId: claim.id }));
-  } catch (error) {
-    searchError = error instanceof Error ? error.message : "Search failed.";
+function findingFromBatch(raw: unknown, claimId: string): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const record = raw as Record<string, unknown>;
+  if (Array.isArray(record.findings)) {
+    const match = record.findings.find(
+      (item) => item && typeof item === "object" && (item as { id?: unknown }).id === claimId,
+    );
+    if (match) return match;
+  }
+  return raw;
+}
+
+async function researchClaims(claims: ClaimDraft[], jobId: string): Promise<ClaimFinding[]> {
+  const prepared: Array<{
+    claim: ClaimDraft;
+    sources: SourceCitation[];
+    searchError: string;
+  }> = [];
+
+  for (const claim of claims) {
+    let sources: SourceCitation[] = [];
+    let searchError = "";
+    try {
+      sources = normalizeSources(await searchClaim(claim.text, { jobId, claimId: claim.id }));
+    } catch (error) {
+      searchError = error instanceof Error ? error.message : "Search failed.";
+    }
+    prepared.push({ claim, sources, searchError });
   }
 
-  if (sources.length === 0) {
-    return normalizeClaimFinding(
-      claim,
-      {
-        verdict: "unclear",
-        explanation: searchError
-          ? `Public search did not return usable sources (${searchError}).`
-          : "Public search did not return sources for this claim.",
-        sources: [],
-        sourceStance: "unknown",
-        isThreatClaim: claim.isThreatClaim,
-      },
-      [],
+  const findings: ClaimFinding[] = [];
+  const needsModel = prepared.filter((item) => item.sources.length > 0);
+  let batchRaw: unknown = {};
+  if (needsModel.length > 0) {
+    try {
+      batchRaw = await completeJson(
+        RESEARCH_SYSTEM,
+        JSON.stringify({
+          claims: needsModel.map((item) => ({
+            id: item.claim.id,
+            claim: item.claim.text,
+            isThreatClaim: item.claim.isThreatClaim,
+            sources: compactSources(item.sources),
+          })),
+        }),
+        { jobId, purpose: "research claim", detail: `claims=${needsModel.length}` },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Claim research model call failed.";
+      logJobError(jobId, `batched claim research failed: ${message}`);
+      batchRaw = {};
+    }
+  }
+
+  for (const item of prepared) {
+    if (item.sources.length === 0) {
+      findings.push(
+        normalizeClaimFinding(
+          item.claim,
+          {
+            verdict: "unclear",
+            explanation: item.searchError
+              ? `Public search did not return usable sources (${item.searchError}).`
+              : "Public search did not return sources for this claim.",
+            sources: [],
+            sourceStance: "unknown",
+            isThreatClaim: item.claim.isThreatClaim,
+          },
+          [],
+        ),
+      );
+      continue;
+    }
+    findings.push(
+      normalizeClaimFinding(item.claim, findingFromBatch(batchRaw, item.claim.id), item.sources),
     );
   }
-
-  const raw = await completeJson(
-    RESEARCH_SYSTEM,
-    JSON.stringify({
-      claim: claim.text,
-      isThreatClaim: claim.isThreatClaim,
-      sources,
-    }),
-    { jobId, purpose: "research claim", detail: `claim=${claim.id}` },
-  );
-  return normalizeClaimFinding(claim, raw, sources);
+  return findings;
 }
 
 function failPipeline(jobId: string, error: unknown) {
@@ -225,8 +261,9 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   const jobId = job.id;
   job = beginStep(job, "split_claims");
   let claims = splitClaims(transcript.text);
+  const promptTranscript = compactTranscript(transcript.text);
   try {
-    const modelClaims = await completeJson(CLAIM_SYSTEM, transcript.text, {
+    const modelClaims = await completeJson(CLAIM_SYSTEM, promptTranscript, {
       jobId,
       purpose: "split claims",
     });
@@ -239,48 +276,31 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   if (claims.length === 0) {
     claims = splitClaims(transcript.text);
   }
+  const foundCount = claims.length;
+  claims = limitClaims(claims);
   job = updateJob(jobId, { claims }) ?? job;
-  job = finishStep(job, "split_claims", `${claims.length} claim${claims.length === 1 ? "" : "s"} found.`);
+  job = finishStep(
+    job,
+    "split_claims",
+    foundCount === claims.length
+      ? `${claims.length} claim${claims.length === 1 ? "" : "s"} found.`
+      : `${foundCount} claims found. Checking the main ${claims.length}.`,
+  );
 
   job = beginStep(job, "research");
-  const findings: ClaimFinding[] = [];
-  for (const claim of claims) {
-    findings.push(await researchOne(claim, jobId));
-    job = patchSteps(job, "research", "active", `Checked ${findings.length} of ${claims.length}.`, `Researching claims (${findings.length} of ${claims.length}).`);
-  }
-  job = finishStep(job, "research");
+  const findings = await researchClaims(claims, jobId);
+  job = finishStep(job, "research", `Checked ${findings.length} of ${claims.length}.`);
 
   job = beginStep(job, "review_intent");
-  const intentSources = mergeClaimSources(findings);
-  const contextQuery = transcript.text
-    .replace(/\[(Audio|On-screen text|Page text)\]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 280);
-  if (contextQuery.length >= 12) {
-    try {
-      intentSources.push(
-        ...normalizeSources(await searchClaim(`${contextQuery} full remarks context`, { jobId, claimId: "intent" })),
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Context search failed.";
-      logJobError(jobId, `intent context search failed: ${message}`);
-    }
-  }
-  const uniqueIntentSources = normalizeSources(intentSources);
+  const uniqueIntentSources = compactSources(mergeClaimSources(findings));
   let intentRaw: unknown = {};
   try {
     intentRaw = await completeJson(
       INTENT_SYSTEM,
       JSON.stringify({
         task: "intent-review",
-        transcript: transcript.text,
-        claims: findings.map((claim) => ({
-          claim: claim.claim,
-          verdict: claim.verdict,
-          explanation: claim.explanation,
-          persuasionTactics: claim.persuasionTactics,
-        })),
+        transcript: promptTranscript,
+        claims: compactClaimFindings(findings),
         sources: uniqueIntentSources,
       }),
       { jobId, purpose: "review intent" },
@@ -292,8 +312,8 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   }
   const intentReview = normalizeIntentReview(
     intentRaw && typeof intentRaw === "object"
-      ? { ...(intentRaw as Record<string, unknown>), sources: uniqueIntentSources }
-      : { sources: uniqueIntentSources },
+      ? { ...(intentRaw as Record<string, unknown>), sources: mergeClaimSources(findings) }
+      : { sources: mergeClaimSources(findings) },
     findings,
   );
   job = finishStep(job, "review_intent");
@@ -304,11 +324,22 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     "A screen recording can miss comments, later edits, or context outside the frame.",
     "The claim verdicts and the review of what the post asks the reader to believe are separate readings.",
   ];
+  if (foundCount > claims.length) {
+    limitations.push(
+      `The transcript had ${foundCount} claims. This report checks the main ${claims.length}, keeping threat claims first.`,
+    );
+  }
   let reportRaw: unknown = {};
   try {
     reportRaw = await completeJson(
       REPORT_SYSTEM,
-      JSON.stringify({ transcript: transcript.text, claims: findings, intentReview }),
+      JSON.stringify({
+        claims: compactClaimFindings(findings),
+        intent: {
+          inferredImpression: intentReview.inferredImpression,
+          evidenceSupportsImpression: intentReview.evidenceSupportsImpression,
+        },
+      }),
       { jobId, purpose: "write report" },
     );
   } catch (error) {
@@ -430,6 +461,7 @@ export async function continueConfirmedTranscript(jobId: string): Promise<void> 
       confirmReason: undefined,
       message: "Continuing the fact-check from the confirmed transcript.",
     }) ?? job;
+    resetApiUsage(jobId);
     logJob(jobId, "transcript confirmed");
 
     if (missingKeyNames().length > 0) {
@@ -462,6 +494,7 @@ export async function continueWithRecording(
       steps: resetStepsAfterFetch(job),
       message: "Starting the fact-check from the screen recording.",
     }) ?? job;
+    resetApiUsage(jobId);
     logJob(jobId, "job started");
     logJob(jobId, "input video");
     const dir = await ensureJobDir(jobId);
@@ -482,6 +515,7 @@ export async function runPipeline(jobId: string, input: {
 
   try {
     job = updateJob(jobId, { status: "running", message: "Starting the fact-check." }) ?? job;
+    resetApiUsage(jobId);
     logJob(jobId, "job started");
     job = beginStep(job, "receive");
     job = finishStep(job, "receive");

@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import type { RequiredKey } from "@/lib/env";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, uploadTooLargeMessage } from "@/lib/limits";
+import { shortReportView } from "@/lib/report";
 import type {
   ContextChange,
   FactCheckReport,
@@ -335,6 +336,11 @@ export function CheckerApp({
           </div>
           {job.message && <p className="mt-2 text-stone-700">{job.message}</p>}
           {job.error && <p className="mt-2 text-rose-800">{job.error}</p>}
+          {job.apiUsage && (
+            <p className="mt-2 text-sm text-stone-600">
+              API calls this job: OpenAI {job.apiUsage.openai}, Tavily {job.apiUsage.tavily}.
+            </p>
+          )}
           <ol className="mt-4 space-y-2">
             {job.steps.map((step) => (
               <li key={step.id} className="flex gap-3 text-sm">
@@ -364,6 +370,8 @@ export function CheckerApp({
 }
 
 function ReportView({ report }: { report: FactCheckReport }) {
+  const [expanded, setExpanded] = useState(false);
+  const short = useMemo(() => shortReportView(report), [report]);
   const threatClaims = useMemo(
     () => report.claims.filter((claim) => claim.threat),
     [report.claims],
@@ -374,130 +382,157 @@ function ReportView({ report }: { report: FactCheckReport }) {
       <div className="rounded-2xl border border-line bg-card p-5">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-display text-2xl">Report</h2>
-          <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(report.overall)}`}>
-            {VERDICT_LABEL[report.overall]}
+          <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(short.overall)}`}>
+            {VERDICT_LABEL[short.overall]}
           </span>
         </div>
-        <p className="mt-3 text-lg leading-8">{report.summary}</p>
-        <p className="mt-3 text-sm text-stone-600">
-          This verdict is about the claims. The next section reviews what the post asks the reader to believe.
-        </p>
+        <p className="mt-3 text-lg leading-8">{short.summary}</p>
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">
+          What this post asks the reader to believe
+        </h3>
+        <p className="mt-1 leading-7 text-stone-800">{short.asksReaderToBelieve}</p>
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Claim results</h3>
+        {short.claims.length === 0 ? (
+          <p className="mt-1 text-stone-600">No distinct claims were found in the transcript.</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {short.claims.map((claim) => (
+              <li key={claim.id} className="flex flex-wrap items-start gap-2">
+                <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}>
+                  {VERDICT_LABEL[claim.verdict]}
+                </span>
+                <span className="leading-7 text-stone-800">{claim.claim}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <button
+          type="button"
+          className="mt-5 rounded-full bg-ink px-4 py-2 text-paper"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "Hide full report" : "Show full report"}
+        </button>
       </div>
 
-      <div className="rounded-2xl border border-line bg-card p-5">
-        <h2 className="font-display text-2xl">What this post asks the reader to believe</h2>
-        <p className="mt-2 text-sm text-stone-600">
-          This reading is separate from whether each claim is supported, contradicted, mixed, or unclear.
-        </p>
-        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">Inferred impression</h3>
-        <p className="mt-1 leading-7 text-stone-800">{report.intentReview.inferredImpression}</p>
-        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
-          How the claims create that impression
-        </h3>
-        <p className="mt-1 leading-7 text-stone-800">{report.intentReview.howClaimsCreateImpression}</p>
-        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">Fuller context</h3>
-        <p className="mt-1 font-medium text-stone-800">
-          {CONTEXT_CHANGE_LABEL[report.intentReview.contextChangesImpression]}
-        </p>
-        <p className="mt-1 leading-7 text-stone-800">{report.intentReview.fullerContext}</p>
-        <p className="mt-3 leading-7 text-stone-800">
-          {IMPRESSION_SUPPORT_LABEL[report.intentReview.evidenceSupportsImpression]}
-        </p>
-        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
-          What a careful reader should still check
-        </h3>
-        <ul className="mt-1 list-disc pl-5">
-          {report.intentReview.carefulReaderChecks.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
-        {report.intentReview.sources.length > 0 && (
-          <div className="mt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Context sources</h3>
-            <ul className="mt-2 space-y-2">
-              {report.intentReview.sources.map((source) => (
-                <li key={source.url}>
-                  <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
-                    {source.title}
-                  </a>
-                  {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
-                </li>
+      {expanded && (
+        <>
+          <div className="rounded-2xl border border-line bg-card p-5">
+            <h2 className="font-display text-2xl">What this post asks the reader to believe</h2>
+            <p className="mt-2 text-sm text-stone-600">
+              This reading is separate from whether each claim is supported, contradicted, mixed, or unclear.
+            </p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">Inferred impression</h3>
+            <p className="mt-1 leading-7 text-stone-800">{report.intentReview.inferredImpression}</p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+              How the claims create that impression
+            </h3>
+            <p className="mt-1 leading-7 text-stone-800">{report.intentReview.howClaimsCreateImpression}</p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">Fuller context</h3>
+            <p className="mt-1 font-medium text-stone-800">
+              {CONTEXT_CHANGE_LABEL[report.intentReview.contextChangesImpression]}
+            </p>
+            <p className="mt-1 leading-7 text-stone-800">{report.intentReview.fullerContext}</p>
+            <p className="mt-3 leading-7 text-stone-800">
+              {IMPRESSION_SUPPORT_LABEL[report.intentReview.evidenceSupportsImpression]}
+            </p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+              What a careful reader should still check
+            </h3>
+            <ul className="mt-1 list-disc pl-5">
+              {report.intentReview.carefulReaderChecks.map((item) => (
+                <li key={item}>{item}</li>
               ))}
             </ul>
+            {report.intentReview.sources.length > 0 && (
+              <div className="mt-4">
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Context sources</h3>
+                <ul className="mt-2 space-y-2">
+                  {report.intentReview.sources.map((source) => (
+                    <li key={source.url}>
+                      <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
+                        {source.title}
+                      </a>
+                      {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      {report.claims.map((claim) => (
-        <article key={claim.id} className="rounded-2xl border border-line bg-card p-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}>
-              {VERDICT_LABEL[claim.verdict]}
-            </span>
-            <span className="text-sm text-stone-600">Sources look {claim.sourceStance}</span>
-          </div>
-          <h3 className="mt-3 font-display text-xl">{claim.claim}</h3>
-          <p className="mt-2 leading-7 text-stone-800">{claim.explanation}</p>
+          {report.claims.map((claim) => (
+            <article key={claim.id} className="rounded-2xl border border-line bg-card p-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}>
+                  {VERDICT_LABEL[claim.verdict]}
+                </span>
+                <span className="text-sm text-stone-600">Sources look {claim.sourceStance}</span>
+              </div>
+              <h3 className="mt-3 font-display text-xl">{claim.claim}</h3>
+              <p className="mt-2 leading-7 text-stone-800">{claim.explanation}</p>
 
-          {claim.contradictions.length > 0 && (
-            <div className="mt-3">
-              <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Contradictions</h4>
-              <ul className="mt-1 list-disc pl-5">
-                {claim.contradictions.map((item) => (
+              {claim.contradictions.length > 0 && (
+                <div className="mt-3">
+                  <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Contradictions</h4>
+                  <ul className="mt-1 list-disc pl-5">
+                    {claim.contradictions.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {claim.persuasionTactics.length > 0 && (
+                <p className="mt-3 text-sm text-stone-700">
+                  Persuasion tactics shown by the evidence: {claim.persuasionTactics.join(", ")}.
+                </p>
+              )}
+
+              {claim.threat && (
+                <div className="mt-4 rounded-xl bg-stone-100 p-4">
+                  <h4 className="font-semibold">
+                    Threat reading: {THREAT_LABEL[claim.threat.assessment]} ({claim.threat.confidence} confidence)
+                  </h4>
+                  <p className="mt-1 text-stone-800">{claim.threat.explanation}</p>
+                </div>
+              )}
+
+              <div className="mt-4">
+                <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Sources</h4>
+                {claim.sources.length === 0 ? (
+                  <p className="mt-1 text-stone-600">No public source was attached.</p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {claim.sources.map((source) => (
+                      <li key={source.url}>
+                        <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
+                          {source.title}
+                        </a>
+                        {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </article>
+          ))}
+
+          {threatClaims.length === 0 && (
+            <p className="text-sm text-stone-600">No claim in this post was treated as a threat claim.</p>
+          )}
+
+          {report.limitations.length > 0 && (
+            <div className="rounded-2xl border border-line bg-card p-5">
+              <h3 className="font-display text-xl">Limits of this check</h3>
+              <ul className="mt-2 list-disc pl-5">
+                {report.limitations.map((item) => (
                   <li key={item}>{item}</li>
                 ))}
               </ul>
             </div>
           )}
-
-          {claim.persuasionTactics.length > 0 && (
-            <p className="mt-3 text-sm text-stone-700">
-              Persuasion tactics shown by the evidence: {claim.persuasionTactics.join(", ")}.
-            </p>
-          )}
-
-          {claim.threat && (
-            <div className="mt-4 rounded-xl bg-stone-100 p-4">
-              <h4 className="font-semibold">
-                Threat reading: {THREAT_LABEL[claim.threat.assessment]} ({claim.threat.confidence} confidence)
-              </h4>
-              <p className="mt-1 text-stone-800">{claim.threat.explanation}</p>
-            </div>
-          )}
-
-          <div className="mt-4">
-            <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Sources</h4>
-            {claim.sources.length === 0 ? (
-              <p className="mt-1 text-stone-600">No public source was attached.</p>
-            ) : (
-              <ul className="mt-2 space-y-2">
-                {claim.sources.map((source) => (
-                  <li key={source.url}>
-                    <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
-                      {source.title}
-                    </a>
-                    {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </article>
-      ))}
-
-      {threatClaims.length === 0 && (
-        <p className="text-sm text-stone-600">No claim in this post was treated as a threat claim.</p>
-      )}
-
-      {report.limitations.length > 0 && (
-        <div className="rounded-2xl border border-line bg-card p-5">
-          <h3 className="font-display text-xl">Limits of this check</h3>
-          <ul className="mt-2 list-disc pl-5">
-            {report.limitations.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </div>
+        </>
       )}
     </section>
   );

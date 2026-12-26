@@ -1,6 +1,7 @@
 import { tavilyConfig } from "./env";
 import { logJob, logJobError, shortErrorBody, shortText } from "./log";
 import type { SourceCitation } from "./types";
+import { countTavily } from "./usage";
 
 export async function searchClaim(
   query: string,
@@ -9,6 +10,7 @@ export async function searchClaim(
   const config = tavilyConfig();
   const started = Date.now();
   const claim = `${meta.claimId} text="${shortText(query)}"`;
+  countTavily(meta.jobId);
   logJob(meta.jobId, `tavily start claim=${claim}`);
 
   try {
@@ -20,7 +22,7 @@ export async function searchClaim(
         query,
         search_depth: "basic",
         include_answer: false,
-        max_results: 5,
+        max_results: 4,
       }),
       signal: AbortSignal.timeout(30000),
     });

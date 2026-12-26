@@ -1,3 +1,8 @@
+import {
+  MAX_PROMPT_SOURCES,
+  MAX_PROMPT_TRANSCRIPT_CHARS,
+  MAX_SOURCE_SNIPPET_CHARS,
+} from "./limits";
 import type {
   ClaimDraft,
   ClaimFinding,
@@ -166,6 +171,38 @@ export function mergeClaimSources(claims: ClaimFinding[]): SourceCitation[] {
   return normalizeSources(claims.flatMap((claim) => claim.sources));
 }
 
+export function compactTranscript(text: string, max = MAX_PROMPT_TRANSCRIPT_CHARS): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= max) return compact;
+  return `${compact.slice(0, Math.max(0, max - 1))}…`;
+}
+
+export function compactSources(
+  sources: SourceCitation[],
+  max = MAX_PROMPT_SOURCES,
+): Array<Pick<SourceCitation, "title" | "url" | "snippet">> {
+  return sources.slice(0, max).map((source) => ({
+    title: source.title,
+    url: source.url,
+    snippet:
+      source.snippet.length <= MAX_SOURCE_SNIPPET_CHARS
+        ? source.snippet
+        : `${source.snippet.slice(0, MAX_SOURCE_SNIPPET_CHARS - 1)}…`,
+  }));
+}
+
+export function compactClaimFindings(claims: ClaimFinding[]) {
+  return claims.map((claim) => ({
+    id: claim.id,
+    claim: claim.claim,
+    verdict: claim.verdict,
+    explanation: claim.explanation,
+    isThreatClaim: claim.isThreatClaim,
+    persuasionTactics: claim.persuasionTactics,
+    threat: claim.threat,
+  }));
+}
+
 export function normalizeIntentReview(raw: unknown, claims: ClaimFinding[]): IntentReview {
   const fallback = fallbackIntentReview(claims);
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -188,6 +225,32 @@ export function normalizeIntentReview(raw: unknown, claims: ClaimFinding[]): Int
     ),
     carefulReaderChecks: checks.length > 0 ? checks : fallback.carefulReaderChecks,
     sources: sources.length > 0 ? sources : fallback.sources,
+  };
+}
+
+export interface ShortClaimResult {
+  id: string;
+  claim: string;
+  verdict: Verdict;
+}
+
+export interface ShortReportView {
+  overall: Verdict;
+  summary: string;
+  claims: ShortClaimResult[];
+  asksReaderToBelieve: string;
+}
+
+export function shortReportView(report: FactCheckReport): ShortReportView {
+  return {
+    overall: report.overall,
+    summary: report.summary,
+    claims: report.claims.map((claim) => ({
+      id: claim.id,
+      claim: claim.claim,
+      verdict: claim.verdict,
+    })),
+    asksReaderToBelieve: report.intentReview.inferredImpression,
   };
 }
 

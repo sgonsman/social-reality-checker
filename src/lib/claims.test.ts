@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsFromModelJson, isThreatClaim, splitClaims } from "./claims";
+import { claimsFromModelJson, isThreatClaim, limitClaims, splitClaims } from "./claims";
 
 const TRANSCRIPT = `[Audio]
 Hey everyone. The city water supply was poisoned last night. Share this before they delete it.
@@ -52,5 +52,26 @@ describe("splitClaims", () => {
     expect(claims).toHaveLength(2);
     expect(claims[0].isThreatClaim).toBe(true);
     expect(claims[1].isThreatClaim).toBe(false);
+  });
+
+  it("keeps threat claims first when a long list has to be capped", () => {
+    const claims = Array.from({ length: 10 }, (_, index) => ({
+      id: `claim-${index + 1}`,
+      text: `Claim number ${index + 1} is a checkable statement.`,
+      isThreatClaim: index >= 8,
+    }));
+    const limited = limitClaims(claims, 8);
+    expect(limited).toHaveLength(8);
+    expect(limited.filter((claim) => claim.isThreatClaim)).toHaveLength(2);
+    expect(limited.map((claim) => claim.id)).toEqual([
+      "claim-1",
+      "claim-2",
+      "claim-3",
+      "claim-4",
+      "claim-5",
+      "claim-6",
+      "claim-9",
+      "claim-10",
+    ]);
   });
 });
