@@ -446,13 +446,18 @@ function ReportView({ report }: { report: FactCheckReport }) {
         {short.claims.length === 0 ? (
           <p className="mt-1 text-stone-600">No distinct claims were found in the transcript.</p>
         ) : (
-          <ul className="mt-2 space-y-2">
+          <ul className="mt-2 space-y-3">
             {short.claims.map((claim) => (
-              <li key={claim.id} className="flex flex-wrap items-start gap-2">
-                <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}>
+              <li
+                key={claim.id}
+                className="grid grid-cols-[8.5rem_minmax(0,1fr)] items-start gap-x-3"
+              >
+                <span
+                  className={`justify-self-start whitespace-nowrap rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}
+                >
                   {VERDICT_LABEL[claim.verdict]}
                 </span>
-                <span className="leading-7 text-stone-800">{claim.claim}</span>
+                <span className="min-w-0 leading-7 text-stone-800">{claim.claim}</span>
               </li>
             ))}
           </ul>
