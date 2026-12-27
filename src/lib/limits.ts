@@ -27,6 +27,9 @@ export const TITLE_BAND_CHANGE = 15;
 /** Research the main claims so a long video does not explode search and model calls. */
 export const MAX_RESEARCH_CLAIMS = 8;
 
+/** Extra searches for a recommended action and its consequences. Never an open-ended pass. */
+export const MAX_ADVICE_SEARCHES = 2;
+
 /** Keep claim, intent, and report prompts from resending a full long transcript. */
 export const MAX_PROMPT_TRANSCRIPT_CHARS = 3600;
 

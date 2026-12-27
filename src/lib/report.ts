@@ -1,9 +1,12 @@
+import { detectRecommendedAdvice, type DetectedAdvice } from "./advice";
 import {
   MAX_PROMPT_SOURCES,
   MAX_PROMPT_TRANSCRIPT_CHARS,
   MAX_SOURCE_SNIPPET_CHARS,
 } from "./limits";
 import type {
+  AdviceKind,
+  AdviceReview,
   ClaimDraft,
   BroaderContext,
   ClaimFinding,
@@ -15,6 +18,7 @@ import type {
   FactIntentGap,
   ImpressionSupport,
   IntentReview,
+  ReasonUrgencySupport,
   SourceCitation,
   SourceStance,
   ThreatAssessment,
@@ -36,7 +40,11 @@ const CONTEXT_CHANGE: ContextChange[] = ["yes", "no", "unclear"];
 const IMPRESSION_SUPPORT: ImpressionSupport[] = ["yes", "partly", "no", "unclear"];
 const FACT_INTENT_GAP: FactIntentGap[] = ["gap", "aligned", "unclear"];
 const CONTEXT_POINT_STATUS: ContextPointStatus[] = ["found", "unclear"];
+const ADVICE_KIND: AdviceKind[] = ["action", "belief", "none"];
+const REASON_URGENCY: ReasonUrgencySupport[] = ["supported", "partly", "unsupported", "unclear"];
 const UNCLEAR_CONTEXT = "It is unclear from the sources found in this check.";
+const UNCLEAR_ADVICE = "It is unclear from the sources found in this check.";
+const NO_ADVICE = "This post did not recommend a specific action or belief to adopt.";
 
 export const ALLOWED_TACTICS = [
   "fear",
@@ -277,6 +285,66 @@ export function mergeClaimSources(claims: ClaimFinding[]): SourceCitation[] {
   return normalizeSources(claims.flatMap((claim) => claim.sources));
 }
 
+export function mergeAdviceSources(
+  claims: ClaimFinding[],
+  extraSources: SourceCitation[] = [],
+): SourceCitation[] {
+  return normalizeSources([...mergeClaimSources(claims), ...extraSources]);
+}
+
+export function fallbackAdviceReview(
+  claims: ClaimFinding[],
+  extraSources: SourceCitation[] = [],
+  transcript = "",
+): AdviceReview {
+  const advice = detectRecommendedAdvice(
+    transcript || claims.map((claim) => claim.claim).join(" "),
+    claims.map((claim) => ({ id: claim.id, text: claim.claim, isThreatClaim: claim.isThreatClaim })),
+  );
+  const sources = mergeAdviceSources(claims, extraSources);
+  if (!advice.recommendsActionOrBelief) {
+    return {
+      recommendsActionOrBelief: false,
+      kind: "none",
+      requestedAction: NO_ADVICE,
+      whatItDoes: NO_ADVICE,
+      reasonAndUrgency: "unclear",
+      reasonAndUrgencyExplanation: NO_ADVICE,
+      consequences: NO_ADVICE,
+      shortSummary: NO_ADVICE,
+      sources: [],
+    };
+  }
+  const requestedAction = advice.requestedAction;
+  const shortSummary = `The post asks the reader to ${advice.kind === "action" ? "do" : "believe"} this: ${requestedAction} What that does, whether the stated reason and urgency hold, and what changes for the reader are unclear from the sources found in this check.`;
+  return {
+    recommendsActionOrBelief: true,
+    kind: advice.kind,
+    requestedAction,
+    whatItDoes: UNCLEAR_ADVICE,
+    reasonAndUrgency: "unclear",
+    reasonAndUrgencyExplanation: UNCLEAR_ADVICE,
+    consequences: UNCLEAR_ADVICE,
+    shortSummary,
+    sources,
+  };
+}
+
+function compactAdviceLine(text: string, max = 220): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= max) return compact;
+  return `${compact.slice(0, Math.max(0, max - 1))}…`;
+}
+
+export function shortAdviceSummary(review: AdviceReview): string {
+  if (!review.recommendsActionOrBelief) return NO_ADVICE;
+  const asked = compactAdviceLine(review.requestedAction, 140);
+  const does = compactAdviceLine(review.whatItDoes, 140);
+  const reason = compactAdviceLine(review.reasonAndUrgencyExplanation, 140);
+  const consequences = compactAdviceLine(review.consequences, 140);
+  return `The post asks the reader to: ${asked} What that does: ${does} Stated reason and urgency: ${review.reasonAndUrgency}. ${reason} If you follow or believe it: ${consequences}`;
+}
+
 export function compactTranscript(text: string, max = MAX_PROMPT_TRANSCRIPT_CHARS): string {
   const compact = text.replace(/\s+/g, " ").trim();
   if (compact.length <= max) return compact;
@@ -415,6 +483,7 @@ export interface ShortReportView {
   asksReaderToBelieve: string;
   factIntentGap: FactIntentGap;
   factIntentGapExplanation: string;
+  adviceReview: AdviceReview;
   broaderContext: BroaderContext;
 }
 
@@ -440,6 +509,7 @@ export function shortReportView(report: FactCheckReport): ShortReportView {
     asksReaderToBelieve: review.inferredImpression,
     factIntentGap: gap.gap,
     factIntentGapExplanation: gap.explanation,
+    adviceReview: report.adviceReview ?? fallbackAdviceReview(report.claims),
     broaderContext: review.broaderContext ?? fallbackBroaderContext(),
   };
 }
@@ -454,11 +524,68 @@ export function overallVerdict(claims: ClaimFinding[]): Verdict {
   return "unclear";
 }
 
+export function normalizeAdviceReview(
+  raw: unknown,
+  claims: ClaimFinding[],
+  extraSources: SourceCitation[] = [],
+  detected?: DetectedAdvice,
+): AdviceReview {
+  const fallback = fallbackAdviceReview(claims, extraSources);
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const sources = normalizeSources(record.sources);
+  const mergedSources = sources.length > 0 ? sources : extraSources.length > 0 ? extraSources : fallback.sources;
+  const detectedAdvice = detected ?? detectRecommendedAdvice(claims.map((claim) => claim.claim).join(" "));
+  const recommends =
+    typeof record.recommendsActionOrBelief === "boolean"
+      ? record.recommendsActionOrBelief
+      : detectedAdvice.recommendsActionOrBelief;
+  const kind = oneOf(
+    record.kind,
+    ADVICE_KIND,
+    recommends ? detectedAdvice.kind : "none",
+  );
+
+  if (!recommends || kind === "none") {
+    return {
+      ...fallbackAdviceReview([], []),
+      sources: [],
+    };
+  }
+
+  const requestedAction = asString(record.requestedAction) || detectedAdvice.requestedAction || fallback.requestedAction;
+  const whatItDoes = asString(record.whatItDoes) || UNCLEAR_ADVICE;
+  const reasonAndUrgency = oneOf(record.reasonAndUrgency, REASON_URGENCY, "unclear");
+  const reasonAndUrgencyExplanation =
+    asString(record.reasonAndUrgencyExplanation) || UNCLEAR_ADVICE;
+  const consequences = asString(record.consequences) || UNCLEAR_ADVICE;
+  const review: AdviceReview = {
+    recommendsActionOrBelief: true,
+    kind,
+    requestedAction,
+    whatItDoes,
+    reasonAndUrgency: mergedSources.length === 0 ? "unclear" : reasonAndUrgency,
+    reasonAndUrgencyExplanation: mergedSources.length === 0 ? UNCLEAR_ADVICE : reasonAndUrgencyExplanation,
+    consequences,
+    shortSummary: "",
+    sources: mergedSources,
+  };
+  review.shortSummary = asString(record.shortSummary) || shortAdviceSummary(review);
+  if (review.sources.length === 0) {
+    review.whatItDoes = review.whatItDoes.includes("unclear") ? review.whatItDoes : UNCLEAR_ADVICE;
+    review.consequences = review.consequences.includes("unclear") ? review.consequences : UNCLEAR_ADVICE;
+    review.shortSummary = shortAdviceSummary(review);
+  }
+  return review;
+}
+
 export function normalizeReport(
   raw: unknown,
   claims: ClaimFinding[],
   limitations: string[],
   intentRaw?: unknown,
+  adviceRaw?: unknown,
+  extraAdviceSources: SourceCitation[] = [],
+  detectedAdvice?: DetectedAdvice,
 ): FactCheckReport {
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const summary =
@@ -471,6 +598,12 @@ export function normalizeReport(
     overall: oneOf(record.overall, VERDICTS, overallVerdict(claims)),
     claims,
     intentReview: normalizeIntentReview(intentRaw ?? record.intentReview, claims),
+    adviceReview: normalizeAdviceReview(
+      adviceRaw ?? record.adviceReview,
+      claims,
+      extraAdviceSources,
+      detectedAdvice,
+    ),
     limitations: [...new Set([...limitations, ...asStringArray(record.limitations)])],
   };
 }
@@ -498,6 +631,7 @@ export function validateReport(report: unknown): ReportIssue[] {
     issues.push({ path: "limitations", message: "Limitations must be an array." });
   }
   issues.push(...validateIntentReview(record.intentReview));
+  issues.push(...validateAdviceReview(record.adviceReview));
 
   record.claims.forEach((claim, index) => {
     const path = `claims[${index}]`;
@@ -622,6 +756,66 @@ function validateIntentReview(value: unknown): ReportIssue[] {
   } else {
     review.sources.forEach((source, sourceIndex) => {
       const sourcePath = `intentReview.sources[${sourceIndex}]`;
+      if (!source || typeof source !== "object") {
+        issues.push({ path: sourcePath, message: "Source must be an object." });
+        return;
+      }
+      const citation = source as Record<string, unknown>;
+      if (!asString(citation.title)) {
+        issues.push({ path: `${sourcePath}.title`, message: "Source title is required." });
+      }
+      if (!isHttpUrl(asString(citation.url))) {
+        issues.push({ path: `${sourcePath}.url`, message: "Source URL must be http or https." });
+      }
+    });
+  }
+  return issues;
+}
+
+function validateAdviceReview(value: unknown): ReportIssue[] {
+  const issues: ReportIssue[] = [];
+  if (!value || typeof value !== "object") {
+    return [{ path: "adviceReview", message: "Advice review is required." }];
+  }
+  const review = value as Record<string, unknown>;
+  if (typeof review.recommendsActionOrBelief !== "boolean") {
+    issues.push({
+      path: "adviceReview.recommendsActionOrBelief",
+      message: "Advice recommendation flag is required.",
+    });
+  }
+  if (!ADVICE_KIND.includes(review.kind as AdviceKind)) {
+    issues.push({ path: "adviceReview.kind", message: "Advice kind is invalid." });
+  }
+  if (!asString(review.requestedAction)) {
+    issues.push({ path: "adviceReview.requestedAction", message: "Requested action is required." });
+  }
+  if (!asString(review.whatItDoes)) {
+    issues.push({ path: "adviceReview.whatItDoes", message: "What the advice does is required." });
+  }
+  if (!REASON_URGENCY.includes(review.reasonAndUrgency as ReasonUrgencySupport)) {
+    issues.push({
+      path: "adviceReview.reasonAndUrgency",
+      message: "Reason-and-urgency reading is invalid.",
+    });
+  }
+  if (!asString(review.reasonAndUrgencyExplanation)) {
+    issues.push({
+      path: "adviceReview.reasonAndUrgencyExplanation",
+      message: "Reason-and-urgency explanation is required.",
+    });
+  }
+  if (!asString(review.consequences)) {
+    issues.push({ path: "adviceReview.consequences", message: "Consequences are required." });
+  }
+  if (!asString(review.shortSummary)) {
+    issues.push({ path: "adviceReview.shortSummary", message: "Short advice summary is required." });
+  }
+  if (!Array.isArray(review.sources)) {
+    issues.push({ path: "adviceReview.sources", message: "Advice-review sources must be an array." });
+  } else {
+    review.sources.forEach((source, sourceIndex) => {
+      const sourcePath = `adviceReview.sources[${sourceIndex}]`;
       if (!source || typeof source !== "object") {
         issues.push({ path: sourcePath, message: "Source must be an object." });
         return;

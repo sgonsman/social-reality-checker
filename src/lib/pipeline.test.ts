@@ -67,6 +67,25 @@ describe("pipeline transcript confirmation", () => {
     readFramesText.mockReset();
     missingKeyNames.mockReturnValue([]);
     completeJson.mockImplementation(async (_system: string, user: string) => {
+      if (user.includes("advice-review")) {
+        return {
+          recommendsActionOrBelief: true,
+          kind: "action",
+          requestedAction: "Change these iPhone settings right away.",
+          whatItDoes: "The named settings control location history and lock-screen access.",
+          reasonAndUrgency: "unclear",
+          reasonAndUrgencyExplanation:
+            "The sources found in this check do not show that the cited warning matches this list.",
+          consequences: "Changing the settings can limit some convenience features.",
+          sources: [
+            {
+              title: "Apple settings documentation",
+              url: "https://example.com/apple-settings",
+              snippet: "Significant Locations stores places you visit.",
+            },
+          ],
+        };
+      }
       if (user.includes("intent-review")) {
         return {
           inferredImpression: "The post asks the reader to treat the boil notice as the main event.",
@@ -191,6 +210,126 @@ describe("pipeline transcript confirmation", () => {
     expect(completeJson).toHaveBeenCalled();
     expect(searchClaim).toHaveBeenCalledTimes(1);
     expect(searchClaim.mock.calls[0]?.[1]).toMatchObject({ claimId: "claim-1" });
+    expect(job?.report?.adviceReview.recommendsActionOrBelief).toBe(false);
+  });
+
+  it("adds bounded advice searches when a post recommends an action the claim sources do not explain", async () => {
+    const { continueConfirmedTranscript, runPipeline } = await import("./pipeline");
+    const adviceText =
+      "FBI WARNING. People need to change these iPhone settings right away. Turn off Significant Locations.";
+    fetchPost.mockResolvedValue({
+      kind: "page",
+      sourceUrl: "https://social.example/post/iphone",
+      finalUrl: "https://social.example/post/iphone",
+      contentType: "text/html",
+      pageText: adviceText,
+      videoUnavailableReason: "No video file was found on the public page.",
+    });
+    completeJson.mockImplementation(async (_system: string, user: string) => {
+      if (user.includes("advice-review")) {
+        return {
+          recommendsActionOrBelief: true,
+          kind: "action",
+          requestedAction: "Change these iPhone settings right away.",
+          whatItDoes: "Significant Locations stores places you visit.",
+          reasonAndUrgency: "unclear",
+          reasonAndUrgencyExplanation: "The cited warning is not settled by the sources found here.",
+          consequences: "Turning the setting off can reduce convenience features that use location history.",
+          sources: [
+            {
+              title: "Apple Significant Locations",
+              url: "https://example.com/apple-significant-locations",
+              snippet: "Significant Locations stores places you visit.",
+            },
+          ],
+        };
+      }
+      if (user.includes("intent-review")) {
+        return {
+          inferredImpression: "The post asks the reader to change iPhone settings immediately.",
+          howClaimsCreateImpression: "Urgency and a cited warning push a settings change.",
+          contextChangesImpression: "unclear",
+          fullerContext: "The sources do not settle the cited warning.",
+          evidenceSupportsImpression: "unclear",
+          carefulReaderChecks: ["Read the official setting documentation."],
+          sources: [],
+        };
+      }
+      if (user.includes('"intent"') && !user.includes("intent-review")) {
+        return {
+          summary: "The settings recommendation remains unclear.",
+          overall: "unclear",
+          limitations: [],
+        };
+      }
+      if (user.includes('"claims"') && user.includes("sources")) {
+        return {
+          findings: [
+            {
+              id: "claim-1",
+              claim: "People need to change these iPhone settings right away.",
+              isThreatClaim: false,
+              verdict: "unclear",
+              explanation: "The clip recommends a settings change.",
+              sources: [
+                {
+                  title: "Clip recap",
+                  url: "https://example.com/clip",
+                  snippet: "The speaker says to change the settings immediately.",
+                },
+              ],
+              sourceStance: "unknown",
+              contradictions: [],
+              persuasionTactics: ["false urgency"],
+            },
+          ],
+        };
+      }
+      if (user.includes("iPhone settings")) {
+        return {
+          claims: [
+            {
+              text: "People need to change these iPhone settings right away.",
+              isThreatClaim: false,
+            },
+          ],
+        };
+      }
+      return { summary: "The settings recommendation remains unclear.", overall: "unclear", limitations: [] };
+    });
+    searchClaim.mockImplementation(async (query: string, meta: { claimId: string }) => {
+      if (meta.claimId.startsWith("advice-")) {
+        return [
+          {
+            title: "Apple Significant Locations",
+            url: "https://example.com/apple-significant-locations",
+            snippet: "Significant Locations stores places you visit.",
+          },
+        ];
+      }
+      return [
+        {
+          title: "Clip recap",
+          url: "https://example.com/clip",
+          snippet: "The speaker says to change the settings immediately.",
+        },
+      ];
+    });
+
+    makeJob("advice-settings");
+    await runPipeline("advice-settings", { url: "https://social.example/post/iphone" });
+    await continueConfirmedTranscript("advice-settings");
+    const job = getJob("advice-settings");
+    expect(job?.status).toBe("done");
+    expect(job?.report?.adviceReview.recommendsActionOrBelief).toBe(true);
+    expect(job?.report?.adviceReview.whatItDoes).toMatch(/Significant Locations/i);
+    expect(job?.report?.adviceReview.reasonAndUrgency).toBe("unclear");
+    const adviceSearches = searchClaim.mock.calls.filter((call) =>
+      String(call[1]?.claimId ?? "").startsWith("advice-"),
+    );
+    expect(adviceSearches.length).toBeGreaterThan(0);
+    expect(adviceSearches.length).toBeLessThanOrEqual(2);
+    expect(searchClaim.mock.calls.length).toBeLessThanOrEqual(3);
   });
 
   it("asks for a screen recording when the fetch fails and no text was acquired", async () => {

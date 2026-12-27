@@ -8,7 +8,7 @@ export const STEP_LABELS: Record<PipelineStepId, string> = {
   read_screen: "Read on-screen text",
   combine: "Combine the transcript",
   split_claims: "Split the transcript into claims",
-  research: "Research each claim",
+  research: "Research each claim and any recommended action",
   review_intent: "Review what the post asks the reader to believe",
   report: "Write the report",
 };

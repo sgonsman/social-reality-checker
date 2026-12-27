@@ -180,8 +180,117 @@ describe("report structure", () => {
     ]);
     expect(short.asksReaderToBelieve).toMatch(/water was poisoned/i);
     expect(short.factIntentGap).toBe("gap");
+    expect(short.adviceReview.recommendsActionOrBelief).toBe(false);
     expect(short.broaderContext.subjectResponse.status).toBe("unclear");
     expect(short).not.toHaveProperty("limitations");
+  });
+
+  it("puts a short advice reading on the first screen when a post recommends an action", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "People need to change these iPhone settings right away.",
+        isThreatClaim: false,
+      },
+      {
+        verdict: "unclear",
+        explanation: "The clip recommends changing settings, but the sources do not settle the warning.",
+        sources: [
+          {
+            title: "Apple Significant Locations",
+            url: "https://example.com/apple-significant-locations",
+            snippet: "Significant Locations stores places you visit so the phone can learn routines.",
+          },
+        ],
+        sourceStance: "unknown",
+        contradictions: [],
+        persuasionTactics: ["false urgency"],
+        isThreatClaim: false,
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The settings claim remains unclear.", overall: "unclear" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The post asks the reader to treat an immediate settings change as necessary.",
+        howClaimsCreateImpression: "Urgency and a cited warning push a settings change.",
+        contextChangesImpression: "unclear",
+        fullerContext: "The sources found here do not settle the cited warning.",
+        evidenceSupportsImpression: "unclear",
+        carefulReaderChecks: ["Read the official setting documentation."],
+        sources: finding.sources,
+      },
+      {
+        recommendsActionOrBelief: true,
+        kind: "action",
+        requestedAction: "Change the named iPhone settings right away.",
+        whatItDoes: "Significant Locations stores places the phone uses to learn routines.",
+        reasonAndUrgency: "unclear",
+        reasonAndUrgencyExplanation:
+          "The sources found in this check do not show that the cited warning matches this settings list.",
+        consequences:
+          "Turning the setting off can limit location history and may reduce convenience features that use those routines.",
+        sources: finding.sources,
+      },
+      finding.sources,
+      {
+        recommendsActionOrBelief: true,
+        kind: "action",
+        requestedAction: "Change the named iPhone settings right away.",
+        statedReason: "The post cites a warning.",
+        keyTerms: ["iphone", "settings"],
+      },
+    );
+    expect(validateReport(report)).toEqual([]);
+    const short = shortReportView(report);
+    expect(short.adviceReview.requestedAction).toMatch(/iphone settings/i);
+    expect(short.adviceReview.whatItDoes).toMatch(/Significant Locations/i);
+    expect(short.adviceReview.reasonAndUrgency).toBe("unclear");
+    expect(short.adviceReview.consequences).toMatch(/convenience/i);
+    expect(short.adviceReview.shortSummary).toMatch(/If you follow or believe it/i);
+  });
+
+  it("keeps advice unclear when no public source is attached", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "People need to change these iPhone settings right away.",
+        isThreatClaim: false,
+      },
+      {
+        verdict: "unclear",
+        explanation: "No sources were found.",
+        sources: [],
+        sourceStance: "unknown",
+        contradictions: [],
+        persuasionTactics: [],
+        isThreatClaim: false,
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The settings claim remains unclear.", overall: "unclear" },
+      [finding],
+      [],
+      undefined,
+      {
+        recommendsActionOrBelief: true,
+        kind: "action",
+        requestedAction: "Change these iPhone settings right away.",
+        whatItDoes: "These settings stop the FBI from tracking the phone.",
+        reasonAndUrgency: "supported",
+        reasonAndUrgencyExplanation: "The FBI issued this warning.",
+        consequences: "The reader will be safe.",
+        sources: [],
+      },
+    );
+    expect(validateReport(report)).toEqual([]);
+    expect(report.adviceReview.reasonAndUrgency).toBe("unclear");
+    expect(report.adviceReview.whatItDoes).toMatch(/unclear/i);
+    expect(report.adviceReview.consequences).toMatch(/unclear/i);
+    expect(report.adviceReview.reasonAndUrgencyExplanation).not.toMatch(/FBI issued this warning/i);
   });
 
   it("calls out a gap when supported claims are used to push a broader takeaway", () => {
@@ -290,6 +399,7 @@ describe("report structure", () => {
     });
     expect(issues.length).toBeGreaterThan(0);
     expect(issues.some((issue) => issue.path === "intentReview")).toBe(true);
+    expect(issues.some((issue) => issue.path === "adviceReview")).toBe(true);
   });
 });
 

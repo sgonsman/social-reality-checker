@@ -11,6 +11,7 @@ import type {
   FactIntentGap,
   ImpressionSupport,
   JobRecord,
+  ReasonUrgencySupport,
   TranscriptSection,
   Verdict,
 } from "@/lib/types";
@@ -46,6 +47,13 @@ const GAP_LABEL: Record<FactIntentGap, string> = {
   gap: "The facts and the takeaway do not match",
   aligned: "The facts and the takeaway line up",
   unclear: "Unclear whether the facts establish the takeaway",
+};
+
+const REASON_URGENCY_LABEL: Record<ReasonUrgencySupport, string> = {
+  supported: "Supported",
+  partly: "Partly supported",
+  unsupported: "Unsupported",
+  unclear: "Unclear",
 };
 
 const CONTEXT_HEADINGS: Array<{ key: keyof BroaderContext; label: string }> = [
@@ -502,6 +510,28 @@ function ReportView({ report }: { report: FactCheckReport }) {
         <p className="mt-2 leading-7 text-stone-700">
           The post asks the reader to believe: {short.asksReaderToBelieve}
         </p>
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">
+          Recommended action or belief
+        </h3>
+        {short.adviceReview.recommendsActionOrBelief ? (
+          <>
+            <p className="mt-1 leading-7 text-stone-800">
+              The post asks the reader to: {short.adviceReview.requestedAction}
+            </p>
+            <p className="mt-1 leading-7 text-stone-800">
+              What that does: {short.adviceReview.whatItDoes}
+            </p>
+            <p className="mt-1 leading-7 text-stone-800">
+              Stated reason and urgency: {REASON_URGENCY_LABEL[short.adviceReview.reasonAndUrgency]}.{" "}
+              {short.adviceReview.reasonAndUrgencyExplanation}
+            </p>
+            <p className="mt-1 leading-7 text-stone-800">
+              If you follow or believe it: {short.adviceReview.consequences}
+            </p>
+          </>
+        ) : (
+          <p className="mt-1 leading-7 text-stone-800">{short.adviceReview.shortSummary}</p>
+        )}
         <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Broader context</h3>
         <dl className="mt-2 space-y-3">
           {CONTEXT_HEADINGS.map((item) => (
@@ -574,6 +604,48 @@ function ReportView({ report }: { report: FactCheckReport }) {
                 <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Context sources</h3>
                 <ul className="mt-2 space-y-2">
                   {report.intentReview.sources.map((source) => (
+                    <li key={source.url}>
+                      <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
+                        {source.title}
+                      </a>
+                      {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-line bg-card p-5">
+            <h2 className="font-display text-2xl">Recommended action or belief</h2>
+            <p className="mt-2 text-sm text-stone-600">
+              This reading covers what the post asks the reader to do or believe, what that actually does,
+              whether the stated reason and urgency hold, and what changes if the reader follows it.
+            </p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+              What the post asks
+            </h3>
+            <p className="mt-1 leading-7 text-stone-800">{report.adviceReview.requestedAction}</p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+              What the recommended settings, products, or claims do
+            </h3>
+            <p className="mt-1 leading-7 text-stone-800">{report.adviceReview.whatItDoes}</p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+              Stated reason and urgency
+            </h3>
+            <p className="mt-1 font-medium text-stone-800">
+              {REASON_URGENCY_LABEL[report.adviceReview.reasonAndUrgency]}
+            </p>
+            <p className="mt-1 leading-7 text-stone-800">{report.adviceReview.reasonAndUrgencyExplanation}</p>
+            <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-stone-500">
+              What changes if the reader follows or believes it
+            </h3>
+            <p className="mt-1 leading-7 text-stone-800">{report.adviceReview.consequences}</p>
+            {report.adviceReview.sources.length > 0 && (
+              <div className="mt-4">
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Advice sources</h3>
+                <ul className="mt-2 space-y-2">
+                  {report.adviceReview.sources.map((source) => (
                     <li key={source.url}>
                       <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
                         {source.title}

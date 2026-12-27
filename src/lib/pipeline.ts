@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { detectRecommendedAdvice, planAdviceSearches } from "./advice";
 import { claimsFromModelJson, limitClaims, splitClaims } from "./claims";
 import { confirmationMessage, decideMissingVideo, hasUsableText } from "./confirm";
 import { missingKeyNames } from "./env";
@@ -12,7 +13,9 @@ import {
   compactClaimFindings,
   compactCombinedTranscript,
   compactSources,
+  mergeAdviceSources,
   mergeClaimSources,
+  normalizeAdviceReview,
   normalizeClaimFinding,
   normalizeIntentReview,
   normalizeReport,
@@ -87,6 +90,28 @@ Rules:
 - Stay unbiased. Describe the inferred meaning. Do not scold the speaker or the viewer.
 - Do not treat the claim-by-claim verdicts as a substitute for this review.`;
 
+const ADVICE_SYSTEM = `You review a recommended action or belief from a social-media post.
+This reading is separate from whether each quoted claim is true, and separate from the post's broader takeaway.
+Return JSON:
+{
+  "recommendsActionOrBelief": true,
+  "kind": "action" | "belief" | "none",
+  "requestedAction": "what the post wants the reader to do or believe",
+  "whatItDoes": "what the recommended settings, products, or claims actually do, from the supplied sources",
+  "reasonAndUrgency": "supported" | "partly" | "unsupported" | "unclear",
+  "reasonAndUrgencyExplanation": "whether the stated reason and urgency are supported, with the source basis",
+  "consequences": "what changes for the reader if they follow the advice or believe it, including tradeoffs such as privacy, convenience, or lost features",
+  "shortSummary": "four short sentences covering the request, what it does, the reason and urgency, and the consequences",
+  "sources": [{"title":"", "url":"", "snippet":""}]
+}
+Rules:
+- Use only the supplied transcript, claim findings, and sources. Do not invent URLs.
+- Do not invent an official warning, a named agency's advice, or a setting's effect.
+- If the sources do not show what a setting, product, or claim does, say it is unclear.
+- If the sources do not support the stated reason or urgency, use unsupported or unclear. Do not fill gaps with a guessed warning.
+- Stay unbiased. Describe effects and tradeoffs. Do not tell the reader to follow or reject the advice.
+- Cite only URLs from the supplied sources.`;
+
 const REPORT_SYSTEM = `You write a short unbiased summary of a claim-by-claim fact check.
 Return JSON: {"summary":"...","overall":"supported"|"contradicted"|"mixed"|"unclear","limitations":["..."]}
 Do not add new claims. Mention uncertainty. Do not use sensational language.
@@ -102,7 +127,7 @@ const STEP_MESSAGES: Record<PipelineStepId, string> = {
   combine: "Combining the transcript.",
   split_claims: "Splitting the transcript into claims.",
   research: "Researching each claim.",
-  review_intent: "Reviewing what the post asks the reader to believe.",
+  review_intent: "Reviewing what the post asks the reader to believe, and any recommended action.",
   report: "Writing the report.",
 };
 
@@ -303,7 +328,32 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
 
   job = beginStep(job, "research");
   const findings = await researchClaims(claims, jobId);
-  job = finishStep(job, "research", `Checked ${findings.length} of ${claims.length}.`);
+  const detectedAdvice = detectRecommendedAdvice(transcript.text, claims);
+  const advicePlan = planAdviceSearches(detectedAdvice, findings);
+  const adviceSources: SourceCitation[] = [];
+  for (const item of advicePlan.queries) {
+    try {
+      adviceSources.push(
+        ...normalizeSources(await searchClaim(item.query, { jobId, claimId: item.id })),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Advice search failed.";
+      logJobError(jobId, `advice search ${item.id} failed: ${message}`);
+    }
+  }
+  const reused = [
+    advicePlan.reusedFunction ? "what the advice does" : "",
+    advicePlan.reusedConsequences ? "consequences" : "",
+  ].filter(Boolean);
+  job = finishStep(
+    job,
+    "research",
+    detectedAdvice.recommendsActionOrBelief
+      ? `Checked ${findings.length} of ${claims.length}. Advice searches: ${advicePlan.queries.length}${
+          reused.length ? `. Reused claim research for ${reused.join(" and ")}` : ""
+        }.`
+      : `Checked ${findings.length} of ${claims.length}.`,
+  );
 
   job = beginStep(job, "review_intent");
   const uniqueIntentSources = compactSources(mergeClaimSources(findings));
@@ -330,6 +380,39 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
       : { sources: mergeClaimSources(findings) },
     findings,
   );
+  const mergedAdviceSources = mergeAdviceSources(findings, adviceSources);
+  let adviceRaw: unknown = {};
+  if (detectedAdvice.recommendsActionOrBelief) {
+    try {
+      adviceRaw = await completeJson(
+        ADVICE_SYSTEM,
+        JSON.stringify({
+          task: "advice-review",
+          transcript: promptTranscript,
+          recommended: {
+            kind: detectedAdvice.kind,
+            requestedAction: detectedAdvice.requestedAction,
+            statedReason: detectedAdvice.statedReason,
+          },
+          claims: compactClaimFindings(findings),
+          sources: compactSources(mergedAdviceSources),
+        }),
+        { jobId, purpose: "review advice" },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Advice review model call failed.";
+      logJobError(jobId, `advice review fell back to a local reading: ${message}`);
+      adviceRaw = {};
+    }
+  }
+  const adviceReview = normalizeAdviceReview(
+    adviceRaw && typeof adviceRaw === "object"
+      ? { ...(adviceRaw as Record<string, unknown>), sources: mergedAdviceSources }
+      : { sources: mergedAdviceSources },
+    findings,
+    mergedAdviceSources,
+    detectedAdvice,
+  );
   job = finishStep(job, "review_intent");
 
   job = beginStep(job, "report");
@@ -337,6 +420,7 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     "This is a local check of public sources found at run time. It is not a complete archive search.",
     "A screen recording can miss comments, later edits, or context outside the frame.",
     "The claim verdicts and the review of what the post asks the reader to believe are separate readings.",
+    "The review of a recommended action or belief uses public sources found at run time. Missing sources are reported as unclear.",
   ];
   if (foundCount > claims.length) {
     limitations.push(
@@ -355,6 +439,12 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
           factIntentGap: intentReview.factIntentGap,
           factIntentGapExplanation: intentReview.factIntentGapExplanation,
         },
+        advice: {
+          recommendsActionOrBelief: adviceReview.recommendsActionOrBelief,
+          requestedAction: adviceReview.requestedAction,
+          reasonAndUrgency: adviceReview.reasonAndUrgency,
+          shortSummary: adviceReview.shortSummary,
+        },
       }),
       { jobId, purpose: "write report" },
     );
@@ -363,7 +453,15 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     logJobError(jobId, `write report fell back to a local summary: ${message}`);
     reportRaw = {};
   }
-  const report = normalizeReport(reportRaw, findings, limitations, intentReview);
+  const report = normalizeReport(
+    reportRaw,
+    findings,
+    limitations,
+    intentReview,
+    adviceReview,
+    mergedAdviceSources,
+    detectedAdvice,
+  );
   const issues = validateReport(report);
   if (issues.length > 0) {
     throw new Error(`The report did not match the required structure: ${issues[0].message}`);
