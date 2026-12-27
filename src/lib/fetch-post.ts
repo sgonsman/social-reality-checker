@@ -95,6 +95,146 @@ function metaContent(html: string, key: string): string | null {
   return null;
 }
 
+const VIDEO_FILE = /\.(mp4|webm|mov|mkv|m4v)(\?|#|$)/i;
+const JSON_VIDEO_KEYS = new Set([
+  "video_url",
+  "videoUrl",
+  "playback_url",
+  "playbackUrl",
+  "playAddr",
+  "downloadAddr",
+  "contentUrl",
+]);
+const JSON_VIDEO_LIST_KEYS = new Set(["UrlList", "url_list", "urlList"]);
+
+function unescapeJsonString(value: string): string {
+  try {
+    return JSON.parse(`"${value}"`) as string;
+  } catch {
+    return value.replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+  }
+}
+
+function normalizeMediaCandidate(value: string): string {
+  return decodeHtml(unescapeJsonString(value.trim()));
+}
+
+function looksLikeVideoFile(urlString: string): boolean {
+  try {
+    const url = new URL(urlString);
+    return VIDEO_FILE.test(url.pathname) || VIDEO_FILE.test(urlString);
+  } catch {
+    return VIDEO_FILE.test(urlString);
+  }
+}
+
+function addCandidate(found: string[], value: unknown): void {
+  if (typeof value !== "string") return;
+  const normalized = normalizeMediaCandidate(value);
+  if (normalized) found.push(normalized);
+}
+
+function collectFromVideoVersions(found: string[], versions: unknown): void {
+  if (!Array.isArray(versions)) return;
+  for (const version of versions) {
+    if (typeof version === "string") addCandidate(found, version);
+    else if (version && typeof version === "object" && "url" in version) {
+      addCandidate(found, (version as { url?: unknown }).url);
+    }
+  }
+}
+
+function collectFromJsonValue(found: string[], value: unknown, depth = 0): void {
+  if (depth > 40 || value == null) return;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (
+      (trimmed.startsWith("{") || trimmed.startsWith("[")) &&
+      trimmed.length <= 2_000_000 &&
+      /video_versions|video_url|contentUrl|playAddr|downloadAddr/.test(trimmed)
+    ) {
+      try {
+        collectFromJsonValue(found, JSON.parse(trimmed), depth + 1);
+      } catch {
+        // Keep scanning the rest of the page if one embedded string is not JSON.
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectFromJsonValue(found, item, depth + 1);
+    return;
+  }
+  if (typeof value !== "object") return;
+
+  const record = value as Record<string, unknown>;
+  if ("video_versions" in record) collectFromVideoVersions(found, record.video_versions);
+
+  const typeName = record["@type"];
+  const isVideoObject =
+    typeName === "VideoObject" ||
+    (Array.isArray(typeName) && typeName.includes("VideoObject"));
+
+  for (const [key, child] of Object.entries(record)) {
+    if (JSON_VIDEO_KEYS.has(key)) {
+      if (typeof child === "string") {
+        if (key !== "contentUrl" || isVideoObject || looksLikeVideoFile(normalizeMediaCandidate(child))) {
+          addCandidate(found, child);
+        }
+      } else {
+        collectFromJsonValue(found, child, depth + 1);
+      }
+      continue;
+    }
+    if (JSON_VIDEO_LIST_KEYS.has(key) && Array.isArray(child)) {
+      for (const item of child) addCandidate(found, item);
+      continue;
+    }
+    collectFromJsonValue(found, child, depth + 1);
+  }
+}
+
+function parseJsonScripts(html: string): unknown[] {
+  const parsed: unknown[] = [];
+  const scriptPattern = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptPattern.exec(html))) {
+    const attrs = match[1] ?? "";
+    const body = (match[2] ?? "").trim();
+    if (!body) continue;
+    const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+    const type = (typeMatch?.[1] ?? "").toLowerCase();
+    const jsonType = type.includes("json") || type.includes("ld+json");
+    if (!jsonType && !/video_versions|video_url|contentUrl|playAddr|"@type"\s*:\s*"VideoObject"/.test(body)) {
+      continue;
+    }
+    if (!body.startsWith("{") && !body.startsWith("[")) continue;
+    try {
+      parsed.push(JSON.parse(body));
+    } catch {
+      // Fall through to the regex reader for pages whose script JSON is not standalone.
+    }
+  }
+  return parsed;
+}
+
+function collectFromEmbeddedText(html: string, found: string[]): void {
+  const versionBlocks = html.matchAll(/"video_versions"\s*:\s*\[([\s\S]*?)\]/g);
+  for (const block of versionBlocks) {
+    const urls = block[1].matchAll(/"url"\s*:\s*"((?:\\.|[^"\\])*)"/g);
+    for (const urlMatch of urls) addCandidate(found, urlMatch[1]);
+  }
+  const keyed = html.matchAll(
+    /"(?:video_url|videoUrl|playback_url|playbackUrl|playAddr|downloadAddr|contentUrl)"\s*:\s*"((?:\\.|[^"\\])*)"/g,
+  );
+  for (const match of keyed) {
+    const candidate = normalizeMediaCandidate(match[1]);
+    if (looksLikeVideoFile(candidate) || match[0].includes("video_url") || match[0].includes("videoUrl")) {
+      addCandidate(found, match[1]);
+    }
+  }
+}
+
 export function extractMediaUrls(html: string, baseUrl: string): string[] {
   const found: string[] = [];
   const keys = [
@@ -112,10 +252,14 @@ export function extractMediaUrls(html: string, baseUrl: string): string[] {
   while ((match = tagPattern.exec(html))) {
     found.push(decodeHtml(match[1]));
   }
+  for (const data of parseJsonScripts(html)) {
+    collectFromJsonValue(found, data);
+  }
+  collectFromEmbeddedText(html, found);
   const resolved: string[] = [];
   for (const item of found) {
     try {
-      const url = new URL(item, baseUrl).toString();
+      const url = new URL(normalizeMediaCandidate(item), baseUrl).toString();
       if (!resolved.includes(url)) resolved.push(url);
     } catch {
       // Ignore malformed media URLs advertised by the page.
