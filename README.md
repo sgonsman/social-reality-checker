@@ -6,14 +6,14 @@ This phase stays on your computer. There are no accounts, sharing links, or publ
 
 ## What it does
 
-1. Tries a normal HTTP fetch of the post URL.
+1. Tries a normal HTTP fetch of the post URL. If the page advertises a public video in Open Graph tags, video elements, or JSON embedded in the page, the app downloads that file. For an Instagram reel or post URL, it uses only the video for that post, not another reel from a feed on the same page.
 2. If the site blocks automated access, or the fetch fails with no usable text, asks you to upload a screen recording. It does not bypass CAPTCHAs, login walls, or bot protection.
 3. If the video is missing, or a later fetch error happens, but some page text was acquired, the app shows that transcript and waits. You can confirm it is OK to use, or upload a screen recording instead.
 4. Transcribes audio and reads on-screen text, then shows the combined transcript.
 5. Splits the transcript into claims and researches each one from public web sources.
 6. Reports what is supported, contradicted, mixed, or still unclear. Threat claims get a separate reading: real concern, exaggerated, safe to ignore, or unclear, with a confidence level.
 7. Separately reviews what the post asks the reader to believe, even when the quoted facts are accurate or partly accurate. If the facts and the takeaway diverge, the report calls out that gap. It also notes, when the sources show it, how the subject addressed the issue, how common it is, whether it looks like an ordinary failure, and whether there is a history of hiding problems. If the sources do not answer one of those questions, the report says it is unclear.
-8. Shows a short report first: the overall reading, the fact-versus-intent gap, the broader context, and the main claims in short form. Expand the full report for claim detail, sources, and the longer intent writeup. The transcript stays visible, including the on-screen text that was read.
+8. Shows a short report first: the overall reading, the fact-versus-intent gap, the broader context, and the main claims in short form. Expand the full report for claim detail, sources, and the longer intent writeup. Progress is a compact bar with the current step. The transcript stays available in a short scroll area, including audio and on-screen text, and can be expanded in full.
 
 ## Setup
 
@@ -184,12 +184,12 @@ Optional overrides:
 npm test
 ```
 
-The tests cover claim splitting, transcript combining, fetch-block detection, transcript confirmation when a video is missing, report structure, the short report view, the fact-versus-intent gap, the separate intent review, upload size checks, caption-change frame sampling, batched on-screen text parsing, per-job API call counts, and audio compression for transcription. They do not call live APIs.
+The tests cover claim splitting, transcript combining, fetch-block detection, reading public video URLs from page HTML and embedded JSON, transcript confirmation when a video is missing, report structure, the short report view, the fact-versus-intent gap, the separate intent review, upload size checks, caption-change frame sampling, batched on-screen text parsing, per-job API call counts, and audio compression for transcription. They do not call live APIs.
 
 ## Limits
 
 - Jobs are kept in a temporary folder while the machine is running. They are not a shared archive.
-- A normal fetch works only when the site returns the page or video to an ordinary request.
+- A normal fetch works only when the site returns the page or video to an ordinary request. Some public posts, including many Instagram reels, put the video URL in page JSON rather than Open Graph tags. If the requested post's video is not on that page, the app does not download a different reel. Upload a screen recording instead.
 - Research quality depends on the search results and the model. Thin evidence is reported as unclear.
 - When no video file is available, readable page text is shown first. The fact-check continues from that text only after you confirm it.
 - A screen recording upload can be up to 1 GB. The app compresses the audio with ffmpeg and splits it if one file is still too large for the speech-to-text API.

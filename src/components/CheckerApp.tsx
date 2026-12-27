@@ -67,6 +67,76 @@ function recordingSizeError(file: File | null): string {
   return "";
 }
 
+function compactProgress(steps: JobRecord["steps"]) {
+  const total = Math.max(steps.length, 1);
+  const finished = steps.filter(
+    (step) => step.state === "done" || step.state === "skipped" || step.state === "failed",
+  ).length;
+  const current =
+    steps.find((step) => step.state === "active") ??
+    steps.find((step) => step.state === "failed") ??
+    [...steps].reverse().find((step) => step.state === "done" || step.state === "skipped") ??
+    steps[0];
+  const currentIndex = current ? steps.findIndex((step) => step.id === current.id) + 1 : 0;
+  return {
+    total,
+    finished,
+    percent: Math.round((finished / total) * 100),
+    current,
+    currentIndex,
+  };
+}
+
+function CompactTranscript({
+  transcript,
+  emptyLabel,
+}: {
+  transcript?: JobRecord["transcript"];
+  emptyLabel: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const text = transcript?.text?.trim() || "";
+  const canExpand = text.length > 220;
+
+  return (
+    <div>
+      <div
+        className={`mt-3 rounded-xl border border-line bg-white p-3 ${
+          expanded ? "" : "max-h-36 overflow-auto"
+        }`}
+      >
+        {transcript?.sections?.length ? (
+          <div className="space-y-3">
+            {transcript.sections.map((section) => (
+              <div key={section.kind}>
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">
+                  {sectionHeading(section.kind)}
+                </h3>
+                <pre className="mt-1 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
+                  {section.text}
+                </pre>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <pre className="whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
+            {text || emptyLabel}
+          </pre>
+        )}
+      </div>
+      {canExpand && (
+        <button
+          type="button"
+          className="mt-2 text-sm font-medium text-accent underline"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "Show less transcript" : "Show full transcript"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function verdictClass(verdict: Verdict): string {
   if (verdict === "supported") return "bg-emerald-100 text-emerald-950";
   if (verdict === "contradicted") return "bg-rose-100 text-rose-950";
@@ -288,9 +358,10 @@ export function CheckerApp({
           <p className="mt-2 text-stone-700">
             {job.confirmReason || job.message}
           </p>
-          <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-white p-4 font-sans text-base leading-7 text-stone-800">
-            {job.transcript?.text || "No transcript text was stored."}
-          </pre>
+          <CompactTranscript
+            transcript={job.transcript}
+            emptyLabel="No transcript text was stored."
+          />
           {error && <p className="mt-3 text-rose-800">{error}</p>}
           <div className="mt-5 flex flex-col gap-4">
             <button
@@ -351,53 +422,51 @@ export function CheckerApp({
       )}
 
       {job && (
-        <section className="rounded-2xl border border-line bg-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-display text-2xl">Progress</h2>
-            <span className="text-sm text-stone-600">{job.sourceLabel}</span>
-          </div>
-          {job.message && <p className="mt-2 text-stone-700">{job.message}</p>}
-          {job.error && <p className="mt-2 text-rose-800">{job.error}</p>}
-          {job.apiUsage && (
-            <p className="mt-2 text-sm text-stone-600">
-              API calls this job: OpenAI {job.apiUsage.openai}, Tavily {job.apiUsage.tavily}.
-            </p>
-          )}
-          <ol className="mt-4 space-y-2">
-            {job.steps.map((step) => (
-              <li key={step.id} className="flex gap-3 text-sm">
-                <span className="w-20 shrink-0 uppercase tracking-wide text-stone-500">{step.state}</span>
-                <span>
-                  {step.label}
-                  {step.detail ? <span className="text-stone-600"> — {step.detail}</span> : null}
-                </span>
-              </li>
-            ))}
-          </ol>
+        <section className="rounded-2xl border border-line bg-card px-4 py-3">
+          {(() => {
+            const progress = compactProgress(job.steps);
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-xl">Progress</h2>
+                  <span className="truncate text-sm text-stone-600">{job.sourceLabel}</span>
+                </div>
+                <div
+                  className="mt-2 h-2 overflow-hidden rounded-full bg-stone-200"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progress.percent}
+                  aria-label="Fact-check progress"
+                >
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width]"
+                    style={{ width: `${progress.percent}%` }}
+                  />
+                </div>
+                <p className="mt-2 text-sm text-stone-800">
+                  {progress.current
+                    ? `Step ${progress.currentIndex} of ${progress.total}: ${progress.current.label}`
+                    : "Waiting to start."}
+                  {progress.current?.detail ? ` — ${progress.current.detail}` : ""}
+                </p>
+                {job.message && <p className="mt-1 text-sm text-stone-600">{job.message}</p>}
+                {job.error && <p className="mt-1 text-sm text-rose-800">{job.error}</p>}
+                {job.apiUsage && (
+                  <p className="mt-1 text-sm text-stone-600">
+                    API calls this job: OpenAI {job.apiUsage.openai}, Tavily {job.apiUsage.tavily}.
+                  </p>
+                )}
+              </>
+            );
+          })()}
         </section>
       )}
 
       {job?.transcript && job.status !== "needs_confirmation" && (
         <section className="rounded-2xl border border-line bg-card p-5">
           <h2 className="font-display text-2xl">Transcript</h2>
-          {job.transcript.sections?.length ? (
-            <div className="mt-3 space-y-4">
-              {job.transcript.sections.map((section) => (
-                <div key={section.kind}>
-                  <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">
-                    {sectionHeading(section.kind)}
-                  </h3>
-                  <pre className="mt-1 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
-                    {section.text}
-                  </pre>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <pre className="mt-3 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
-              {job.transcript.text}
-            </pre>
-          )}
+          <CompactTranscript transcript={job.transcript} emptyLabel="No transcript text was stored." />
         </section>
       )}
 
