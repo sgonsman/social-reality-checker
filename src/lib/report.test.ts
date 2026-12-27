@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  compactCombinedTranscript,
   compactSources,
   compactTranscript,
+  decideFactIntentGap,
   normalizeClaimFinding,
   normalizeReport,
   shortReportView,
@@ -177,7 +179,90 @@ describe("report structure", () => {
       },
     ]);
     expect(short.asksReaderToBelieve).toMatch(/water was poisoned/i);
+    expect(short.factIntentGap).toBe("gap");
+    expect(short.broaderContext.subjectResponse.status).toBe("unclear");
     expect(short).not.toHaveProperty("limitations");
+  });
+
+  it("calls out a gap when supported claims are used to push a broader takeaway", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "The 2015 smart-TV privacy policy warned that spoken words could be sent to a third party.",
+        isThreatClaim: false,
+      },
+      {
+        verdict: "supported",
+        explanation: "The published policy included that warning.",
+        sources: [
+          {
+            title: "Archived privacy policy",
+            url: "https://example.com/tv-policy",
+            snippet: "Spoken words could be transmitted to a third party.",
+          },
+        ],
+        sourceStance: "mainstream",
+        contradictions: [],
+        persuasionTactics: [],
+        isThreatClaim: false,
+      },
+      [],
+    );
+    const gap = decideFactIntentGap({
+      overall: "supported",
+      claims: [finding],
+      evidenceSupportsImpression: "partly",
+      contextChangesImpression: "yes",
+      inferredImpression: "The post asks the reader to treat the TV maker as a proven surveillance threat.",
+    });
+    expect(gap.gap).toBe("gap");
+    const report = normalizeReport(
+      { summary: "The privacy-policy wording is supported.", overall: "supported" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The post asks the reader to treat the TV maker as a proven surveillance threat.",
+        howClaimsCreateImpression: "A real policy sentence is used as a countdown of dangerous brands.",
+        contextChangesImpression: "yes",
+        fullerContext: "The policy warning is real, but the post does not show that the TV is always listening.",
+        evidenceSupportsImpression: "partly",
+        factIntentGap: "gap",
+        factIntentGapExplanation:
+          "The policy sentence can be accurate, but that fact does not by itself establish the larger surveillance takeaway.",
+        broaderContext: {
+          subjectResponse: {
+            status: "found",
+            reading: "The company later edited the policy wording.",
+          },
+          howCommon: { status: "unclear", reading: "It is unclear from the sources found in this check." },
+          ordinaryFailure: { status: "unclear", reading: "It is unclear from the sources found in this check." },
+          concealmentHistory: { status: "unclear", reading: "It is unclear from the sources found in this check." },
+        },
+        carefulReaderChecks: ["Read the later policy wording, not only the quoted sentence."],
+        sources: finding.sources,
+      },
+    );
+    expect(validateReport(report)).toEqual([]);
+    expect(report.overall).toBe("supported");
+    expect(report.intentReview.factIntentGap).toBe("gap");
+    expect(report.intentReview.broaderContext.subjectResponse.status).toBe("found");
+    expect(report.intentReview.broaderContext.concealmentHistory.status).toBe("unclear");
+    const short = shortReportView(report);
+    expect(short.factIntentGapExplanation).toMatch(/does not by itself establish/i);
+    expect(short.broaderContext.howCommon.reading).toMatch(/unclear/i);
+  });
+
+  it("keeps on-screen text in later prompts instead of sending only the opening audio", () => {
+    const compacted = compactCombinedTranscript({
+      text: "[Audio]\nspoken words\n\n[On-screen text]\nNUMBER 4\nVIZIO",
+      sections: [
+        { kind: "audio", text: "Tonight we are counting down five tech brands already sitting in your home." },
+        { kind: "on_screen", text: "NUMBER 4\nVIZIO\n11 MILLION TVS TRACKED." },
+      ],
+    });
+    expect(compacted).toContain("[On-screen text]");
+    expect(compacted).toContain("VIZIO");
+    expect(compacted).toContain("[Audio]");
   });
 
   it("shortens transcript and source snippets before later model prompts", () => {

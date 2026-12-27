@@ -5,10 +5,14 @@ import {
 } from "./limits";
 import type {
   ClaimDraft,
+  BroaderContext,
   ClaimFinding,
   Confidence,
   ContextChange,
+  ContextPoint,
+  ContextPointStatus,
   FactCheckReport,
+  FactIntentGap,
   ImpressionSupport,
   IntentReview,
   SourceCitation,
@@ -30,6 +34,9 @@ const THREATS: ThreatAssessment[] = [
 const CONFIDENCE: Confidence[] = ["low", "medium", "high"];
 const CONTEXT_CHANGE: ContextChange[] = ["yes", "no", "unclear"];
 const IMPRESSION_SUPPORT: ImpressionSupport[] = ["yes", "partly", "no", "unclear"];
+const FACT_INTENT_GAP: FactIntentGap[] = ["gap", "aligned", "unclear"];
+const CONTEXT_POINT_STATUS: ContextPointStatus[] = ["found", "unclear"];
+const UNCLEAR_CONTEXT = "It is unclear from the sources found in this check.";
 
 export const ALLOWED_TACTICS = [
   "fear",
@@ -147,8 +154,104 @@ export function normalizeClaimFinding(
   return finding;
 }
 
+export function unclearContextPoint(reading = UNCLEAR_CONTEXT): ContextPoint {
+  return { status: "unclear", reading };
+}
+
+export function fallbackBroaderContext(): BroaderContext {
+  return {
+    subjectResponse: unclearContextPoint(),
+    howCommon: unclearContextPoint(),
+    ordinaryFailure: unclearContextPoint(),
+    concealmentHistory: unclearContextPoint(),
+  };
+}
+
+export function decideFactIntentGap(input: {
+  overall?: Verdict;
+  claims?: ClaimFinding[];
+  evidenceSupportsImpression?: ImpressionSupport;
+  contextChangesImpression?: ContextChange;
+  inferredImpression?: string;
+  modelGap?: FactIntentGap;
+  modelExplanation?: string;
+}): { gap: FactIntentGap; explanation: string } {
+  const evidence = input.evidenceSupportsImpression ?? "unclear";
+  const contextChange = input.contextChangesImpression ?? "unclear";
+  const claims = input.claims ?? [];
+  const supportedCount = claims.filter((claim) => claim.verdict === "supported").length;
+  const claimsMostlySupported =
+    claims.length > 0 && supportedCount >= Math.ceil(claims.length / 2);
+  const modelExplanation = input.modelExplanation?.trim() ?? "";
+
+  if (evidence === "no" || evidence === "partly" || contextChange === "yes") {
+    return {
+      gap: "gap",
+      explanation:
+        modelExplanation ||
+        (evidence === "no"
+          ? "The checked facts do not support the takeaway the post asks the reader to believe."
+          : evidence === "partly"
+            ? "Some facts may hold, but they only partly support the takeaway the post asks the reader to believe."
+            : "Fuller context changes the impression, so the straight facts and the post's takeaway are not the same reading."),
+    };
+  }
+
+  if (input.modelGap === "gap") {
+    return {
+      gap: "gap",
+      explanation:
+        modelExplanation ||
+        "The claims can be checked on their own, but the post still steers the reader toward a broader conclusion those facts do not establish.",
+    };
+  }
+
+  if (
+    input.modelGap === "aligned" &&
+    evidence === "yes" &&
+    contextChange === "no"
+  ) {
+    return {
+      gap: "aligned",
+      explanation:
+        modelExplanation ||
+        "The sources found in this check support both the claims and the takeaway the post asks the reader to believe.",
+    };
+  }
+
+  if (evidence === "yes" && contextChange === "no" && claimsMostlySupported) {
+    return {
+      gap: input.modelGap === "unclear" ? "unclear" : "aligned",
+      explanation:
+        modelExplanation ||
+        "The checked claims and the stated takeaway currently point the same way. This is still a reading of the sources found in this run.",
+    };
+  }
+
+  if (input.modelGap === "aligned" && evidence === "yes") {
+    return {
+      gap: "aligned",
+      explanation:
+        modelExplanation ||
+        "The evidence found in this check supports the impression the post is trying to leave.",
+    };
+  }
+
+  return {
+    gap: "unclear",
+    explanation:
+      modelExplanation ||
+      "It is unclear whether the checked facts establish the takeaway the post asks the reader to believe.",
+  };
+}
+
 export function fallbackIntentReview(claims: ClaimFinding[]): IntentReview {
   const sources = mergeClaimSources(claims);
+  const gap = decideFactIntentGap({
+    claims,
+    evidenceSupportsImpression: "unclear",
+    contextChangesImpression: "unclear",
+  });
   return {
     inferredImpression:
       "The post's intended takeaway was not reviewed separately from the claim-by-claim findings.",
@@ -158,6 +261,9 @@ export function fallbackIntentReview(claims: ClaimFinding[]): IntentReview {
     fullerContext:
       "Fuller remarks, surrounding statements, or the original setting were not reviewed in this run.",
     evidenceSupportsImpression: "unclear",
+    factIntentGap: gap.gap,
+    factIntentGapExplanation: gap.explanation,
+    broaderContext: fallbackBroaderContext(),
     carefulReaderChecks: [
       "Read the original post or the full remarks, not only a short clip or excerpt.",
       "Check whether surrounding statements change the meaning of an accurate quote.",
@@ -175,6 +281,38 @@ export function compactTranscript(text: string, max = MAX_PROMPT_TRANSCRIPT_CHAR
   const compact = text.replace(/\s+/g, " ").trim();
   if (compact.length <= max) return compact;
   return `${compact.slice(0, Math.max(0, max - 1))}…`;
+}
+
+export function compactCombinedTranscript(
+  transcript: { text: string; sections?: Array<{ kind: string; text: string }> },
+  max = MAX_PROMPT_TRANSCRIPT_CHARS,
+): string {
+  const sections = transcript.sections ?? [];
+  if (sections.length === 0) return compactTranscript(transcript.text, max);
+  const labeled = sections
+    .map((section) => {
+      const heading =
+        section.kind === "audio"
+          ? "[Audio]"
+          : section.kind === "on_screen"
+            ? "[On-screen text]"
+            : "[Page text]";
+      return { heading, text: section.text.replace(/\s+/g, " ").trim() };
+    })
+    .filter((section) => section.text);
+  if (labeled.length === 0) return compactTranscript(transcript.text, max);
+
+  const headingCost = labeled.reduce((sum, section) => sum + section.heading.length + 1, 0);
+  const budget = Math.max(200, max - headingCost - labeled.length);
+  const total = labeled.reduce((sum, section) => sum + section.text.length, 0);
+  return labeled
+    .map((section) => {
+      const share = Math.max(80, Math.floor((section.text.length / Math.max(total, 1)) * budget));
+      const text =
+        section.text.length <= share ? section.text : `${section.text.slice(0, Math.max(0, share - 1))}…`;
+      return `${section.heading}\n${text}`;
+    })
+    .join("\n\n");
 }
 
 export function compactSources(
@@ -203,26 +341,62 @@ export function compactClaimFindings(claims: ClaimFinding[]) {
   }));
 }
 
+function normalizeContextPoint(value: unknown): ContextPoint {
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const reading = asString(record.reading) || asString(value);
+  const status = oneOf(record.status, CONTEXT_POINT_STATUS, reading ? "found" : "unclear");
+  if (!reading || status === "unclear") {
+    return unclearContextPoint(reading || UNCLEAR_CONTEXT);
+  }
+  return { status: "found", reading };
+}
+
+function normalizeBroaderContext(value: unknown): BroaderContext {
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return {
+    subjectResponse: normalizeContextPoint(record.subjectResponse),
+    howCommon: normalizeContextPoint(record.howCommon),
+    ordinaryFailure: normalizeContextPoint(record.ordinaryFailure),
+    concealmentHistory: normalizeContextPoint(record.concealmentHistory),
+  };
+}
+
 export function normalizeIntentReview(raw: unknown, claims: ClaimFinding[]): IntentReview {
   const fallback = fallbackIntentReview(claims);
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const sources = normalizeSources(record.sources);
   const checks = asStringArray(record.carefulReaderChecks);
+  const evidenceSupportsImpression = oneOf(
+    record.evidenceSupportsImpression,
+    IMPRESSION_SUPPORT,
+    fallback.evidenceSupportsImpression,
+  );
+  const contextChangesImpression = oneOf(
+    record.contextChangesImpression,
+    CONTEXT_CHANGE,
+    fallback.contextChangesImpression,
+  );
+  const inferredImpression = asString(record.inferredImpression) || fallback.inferredImpression;
+  const gap = decideFactIntentGap({
+    claims,
+    evidenceSupportsImpression,
+    contextChangesImpression,
+    inferredImpression,
+    modelGap: FACT_INTENT_GAP.includes(record.factIntentGap as FactIntentGap)
+      ? (record.factIntentGap as FactIntentGap)
+      : undefined,
+    modelExplanation: asString(record.factIntentGapExplanation),
+  });
   return {
-    inferredImpression: asString(record.inferredImpression) || fallback.inferredImpression,
+    inferredImpression,
     howClaimsCreateImpression:
       asString(record.howClaimsCreateImpression) || fallback.howClaimsCreateImpression,
-    contextChangesImpression: oneOf(
-      record.contextChangesImpression,
-      CONTEXT_CHANGE,
-      fallback.contextChangesImpression,
-    ),
+    contextChangesImpression,
     fullerContext: asString(record.fullerContext) || fallback.fullerContext,
-    evidenceSupportsImpression: oneOf(
-      record.evidenceSupportsImpression,
-      IMPRESSION_SUPPORT,
-      fallback.evidenceSupportsImpression,
-    ),
+    evidenceSupportsImpression,
+    factIntentGap: gap.gap,
+    factIntentGapExplanation: gap.explanation,
+    broaderContext: normalizeBroaderContext(record.broaderContext),
     carefulReaderChecks: checks.length > 0 ? checks : fallback.carefulReaderChecks,
     sources: sources.length > 0 ? sources : fallback.sources,
   };
@@ -239,9 +413,22 @@ export interface ShortReportView {
   summary: string;
   claims: ShortClaimResult[];
   asksReaderToBelieve: string;
+  factIntentGap: FactIntentGap;
+  factIntentGapExplanation: string;
+  broaderContext: BroaderContext;
 }
 
 export function shortReportView(report: FactCheckReport): ShortReportView {
+  const review = report.intentReview;
+  const gap = decideFactIntentGap({
+    overall: report.overall,
+    claims: report.claims,
+    evidenceSupportsImpression: review.evidenceSupportsImpression,
+    contextChangesImpression: review.contextChangesImpression,
+    inferredImpression: review.inferredImpression,
+    modelGap: FACT_INTENT_GAP.includes(review.factIntentGap) ? review.factIntentGap : undefined,
+    modelExplanation: review.factIntentGapExplanation,
+  });
   return {
     overall: report.overall,
     summary: report.summary,
@@ -250,7 +437,10 @@ export function shortReportView(report: FactCheckReport): ShortReportView {
       claim: claim.claim,
       verdict: claim.verdict,
     })),
-    asksReaderToBelieve: report.intentReview.inferredImpression,
+    asksReaderToBelieve: review.inferredImpression,
+    factIntentGap: gap.gap,
+    factIntentGapExplanation: gap.explanation,
+    broaderContext: review.broaderContext ?? fallbackBroaderContext(),
   };
 }
 
@@ -408,6 +598,19 @@ function validateIntentReview(value: unknown): ReportIssue[] {
       message: "Impression-support reading is invalid.",
     });
   }
+  if (!FACT_INTENT_GAP.includes(review.factIntentGap as FactIntentGap)) {
+    issues.push({
+      path: "intentReview.factIntentGap",
+      message: "Fact-versus-intent gap reading is invalid.",
+    });
+  }
+  if (!asString(review.factIntentGapExplanation)) {
+    issues.push({
+      path: "intentReview.factIntentGapExplanation",
+      message: "Fact-versus-intent gap explanation is required.",
+    });
+  }
+  issues.push(...validateBroaderContext(review.broaderContext));
   if (!Array.isArray(review.carefulReaderChecks) || asStringArray(review.carefulReaderChecks).length === 0) {
     issues.push({
       path: "intentReview.carefulReaderChecks",
@@ -431,6 +634,30 @@ function validateIntentReview(value: unknown): ReportIssue[] {
         issues.push({ path: `${sourcePath}.url`, message: "Source URL must be http or https." });
       }
     });
+  }
+  return issues;
+}
+
+function validateBroaderContext(value: unknown): ReportIssue[] {
+  const issues: ReportIssue[] = [];
+  if (!value || typeof value !== "object") {
+    return [{ path: "intentReview.broaderContext", message: "Broader context is required." }];
+  }
+  const context = value as Record<string, unknown>;
+  for (const key of ["subjectResponse", "howCommon", "ordinaryFailure", "concealmentHistory"] as const) {
+    const point = context[key];
+    const path = `intentReview.broaderContext.${key}`;
+    if (!point || typeof point !== "object") {
+      issues.push({ path, message: "Each broader-context point is required." });
+      continue;
+    }
+    const record = point as Record<string, unknown>;
+    if (!CONTEXT_POINT_STATUS.includes(record.status as ContextPointStatus)) {
+      issues.push({ path: `${path}.status`, message: "Broader-context status is invalid." });
+    }
+    if (!asString(record.reading)) {
+      issues.push({ path: `${path}.reading`, message: "Broader-context reading is required." });
+    }
   }
   return issues;
 }

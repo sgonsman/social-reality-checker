@@ -5,10 +5,13 @@ import type { RequiredKey } from "@/lib/env";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, uploadTooLargeMessage } from "@/lib/limits";
 import { shortReportView } from "@/lib/report";
 import type {
+  BroaderContext,
   ContextChange,
   FactCheckReport,
+  FactIntentGap,
   ImpressionSupport,
   JobRecord,
+  TranscriptSection,
   Verdict,
 } from "@/lib/types";
 
@@ -38,6 +41,25 @@ const IMPRESSION_SUPPORT_LABEL: Record<ImpressionSupport, string> = {
   no: "The evidence does not support this impression",
   unclear: "It is unclear whether the evidence supports this impression",
 };
+
+const GAP_LABEL: Record<FactIntentGap, string> = {
+  gap: "The facts and the takeaway do not match",
+  aligned: "The facts and the takeaway line up",
+  unclear: "Unclear whether the facts establish the takeaway",
+};
+
+const CONTEXT_HEADINGS: Array<{ key: keyof BroaderContext; label: string }> = [
+  { key: "subjectResponse", label: "How the subject addressed it" },
+  { key: "howCommon", label: "How common this kind of issue is" },
+  { key: "ordinaryFailure", label: "Whether this looks like an ordinary failure" },
+  { key: "concealmentHistory", label: "Whether there is a history of hiding problems" },
+];
+
+function sectionHeading(kind: TranscriptSection["kind"]): string {
+  if (kind === "audio") return "Audio";
+  if (kind === "on_screen") return "On-screen text";
+  return "Page text";
+}
 
 function recordingSizeError(file: File | null): string {
   if (!file) return "Choose a screen recording to upload.";
@@ -358,9 +380,24 @@ export function CheckerApp({
       {job?.transcript && job.status !== "needs_confirmation" && (
         <section className="rounded-2xl border border-line bg-card p-5">
           <h2 className="font-display text-2xl">Transcript</h2>
-          <pre className="mt-3 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
-            {job.transcript.text}
-          </pre>
+          {job.transcript.sections?.length ? (
+            <div className="mt-3 space-y-4">
+              {job.transcript.sections.map((section) => (
+                <div key={section.kind}>
+                  <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">
+                    {sectionHeading(section.kind)}
+                  </h3>
+                  <pre className="mt-1 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
+                    {section.text}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <pre className="mt-3 whitespace-pre-wrap font-sans text-base leading-7 text-stone-800">
+              {job.transcript.text}
+            </pre>
+          )}
         </section>
       )}
 
@@ -386,22 +423,41 @@ function ReportView({ report }: { report: FactCheckReport }) {
             {VERDICT_LABEL[short.overall]}
           </span>
         </div>
-        <p className="mt-3 text-lg leading-8">{short.summary}</p>
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Overall reading</h3>
+        <p className="mt-1 text-lg leading-8">{short.summary}</p>
         <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">
-          What this post asks the reader to believe
+          Fact versus intent
         </h3>
-        <p className="mt-1 leading-7 text-stone-800">{short.asksReaderToBelieve}</p>
-        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Claim results</h3>
+        <p className="mt-1 font-medium text-stone-800">{GAP_LABEL[short.factIntentGap]}</p>
+        <p className="mt-1 leading-7 text-stone-800">{short.factIntentGapExplanation}</p>
+        <p className="mt-2 leading-7 text-stone-700">
+          The post asks the reader to believe: {short.asksReaderToBelieve}
+        </p>
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Broader context</h3>
+        <dl className="mt-2 space-y-3">
+          {CONTEXT_HEADINGS.map((item) => (
+            <div key={item.key}>
+              <dt className="text-sm font-medium text-stone-700">{item.label}</dt>
+              <dd className="mt-1 leading-7 text-stone-800">{short.broaderContext[item.key].reading}</dd>
+            </div>
+          ))}
+        </dl>
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Main claims</h3>
         {short.claims.length === 0 ? (
           <p className="mt-1 text-stone-600">No distinct claims were found in the transcript.</p>
         ) : (
-          <ul className="mt-2 space-y-2">
+          <ul className="mt-2 space-y-3">
             {short.claims.map((claim) => (
-              <li key={claim.id} className="flex flex-wrap items-start gap-2">
-                <span className={`rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}>
+              <li
+                key={claim.id}
+                className="grid grid-cols-[8.5rem_minmax(0,1fr)] items-start gap-x-3"
+              >
+                <span
+                  className={`justify-self-start whitespace-nowrap rounded-full px-3 py-1 text-sm ${verdictClass(claim.verdict)}`}
+                >
                   {VERDICT_LABEL[claim.verdict]}
                 </span>
-                <span className="leading-7 text-stone-800">{claim.claim}</span>
+                <span className="min-w-0 leading-7 text-stone-800">{claim.claim}</span>
               </li>
             ))}
           </ul>

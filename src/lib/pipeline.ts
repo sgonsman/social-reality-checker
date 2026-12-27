@@ -10,8 +10,8 @@ import { assertFfmpeg, extractFrames, extensionFor, prepareAudioForTranscription
 import { completeJson, readFramesText, transcribeAudioFiles } from "./openai";
 import {
   compactClaimFindings,
+  compactCombinedTranscript,
   compactSources,
-  compactTranscript,
   mergeClaimSources,
   normalizeClaimFinding,
   normalizeIntentReview,
@@ -56,6 +56,7 @@ Rules:
 
 const INTENT_SYSTEM = `You review what a social-media post asks the reader to believe.
 This reading is separate from whether each claim is true, false, mixed, or unclear.
+Supported facts can still be used to imply a broader conclusion the facts do not establish.
 Return JSON:
 {
   "inferredImpression": "the belief or picture the post is trying to leave, inferred from wording, selection, and framing",
@@ -63,12 +64,24 @@ Return JSON:
   "contextChangesImpression": "yes" | "no" | "unclear",
   "fullerContext": "whether fuller remarks, the original setting, or omitted surrounding facts change that impression, and how",
   "evidenceSupportsImpression": "yes" | "partly" | "no" | "unclear",
+  "factIntentGap": "gap" | "aligned" | "unclear",
+  "factIntentGapExplanation": "plain language: whether the straight facts establish the takeaway, and if not, what the gap is",
+  "broaderContext": {
+    "subjectResponse": {"status":"found"|"unclear","reading":"how the company or subject addressed the issue"},
+    "howCommon": {"status":"found"|"unclear","reading":"how common this kind of issue is"},
+    "ordinaryFailure": {"status":"found"|"unclear","reading":"whether this looks like an ordinary software or operational failure"},
+    "concealmentHistory": {"status":"found"|"unclear","reading":"whether the sources show a history of hiding problems"}
+  },
   "carefulReaderChecks": ["what a careful reader should still check"],
   "sources": [{"title":"", "url":"", "snippet":""}]
 }
 Rules:
 - Infer the impression from the way the post is made. Do not invent a hidden motive.
 - An accurate quote or partly accurate claim can still create a different impression than the fuller remarks.
+- If the claims can be supported while the post still asks the reader to believe something larger, set factIntentGap to gap and say what the facts do and do not establish.
+- Set factIntentGap to aligned only when the supplied evidence supports both the claims and the takeaway.
+- If the sources do not settle the gap, use unclear.
+- For each broaderContext point, use only the supplied sources and claim findings. If those sources do not answer the question, set status to unclear and say it is unclear. Do not invent a company response, a prevalence figure, an ordinary-failure finding, or a history of concealment.
 - Use the supplied sources and claim findings to say whether the evidence supports that impression.
 - Cite only URLs from the supplied sources.
 - Stay unbiased. Describe the inferred meaning. Do not scold the speaker or the viewer.
@@ -77,7 +90,8 @@ Rules:
 const REPORT_SYSTEM = `You write a short unbiased summary of a claim-by-claim fact check.
 Return JSON: {"summary":"...","overall":"supported"|"contradicted"|"mixed"|"unclear","limitations":["..."]}
 Do not add new claims. Mention uncertainty. Do not use sensational language.
-The overall verdict is about the claims, not about the separate review of what the post asks the reader to believe.`;
+The overall verdict is about the claims, not about the separate review of what the post asks the reader to believe.
+If the claims are supported, the summary can say that without treating the post's broader takeaway as proven.`;
 
 const STEP_MESSAGES: Record<PipelineStepId, string> = {
   receive: "Receiving the post or recording.",
@@ -261,7 +275,7 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   const jobId = job.id;
   job = beginStep(job, "split_claims");
   let claims = splitClaims(transcript.text);
-  const promptTranscript = compactTranscript(transcript.text);
+  const promptTranscript = compactCombinedTranscript(transcript);
   try {
     const modelClaims = await completeJson(CLAIM_SYSTEM, promptTranscript, {
       jobId,
@@ -338,6 +352,8 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
         intent: {
           inferredImpression: intentReview.inferredImpression,
           evidenceSupportsImpression: intentReview.evidenceSupportsImpression,
+          factIntentGap: intentReview.factIntentGap,
+          factIntentGapExplanation: intentReview.factIntentGapExplanation,
         },
       }),
       { jobId, purpose: "write report" },
@@ -407,7 +423,14 @@ async function processVideo(
   let onScreenText = "";
   if (frames.length > 0) {
     onScreenText = await readScreenText(frames, jobId);
-    job = finishStep(job, "read_screen", onScreenText ? "On-screen text captured." : "No readable on-screen text found.");
+    const onScreenLines = onScreenText ? onScreenText.split("\n").filter((line) => line.trim()).length : 0;
+    job = finishStep(
+      job,
+      "read_screen",
+      onScreenText
+        ? `On-screen text captured from ${frames.length} frame${frames.length === 1 ? "" : "s"} (${onScreenLines} line${onScreenLines === 1 ? "" : "s"}).`
+        : "No readable on-screen text found.",
+    );
   } else {
     job = skipStep(job, "read_screen", "No frames could be captured.");
   }

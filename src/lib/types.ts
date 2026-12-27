@@ -38,6 +38,8 @@ export type ThreatAssessment =
 export type Confidence = "low" | "medium" | "high";
 export type ContextChange = "yes" | "no" | "unclear";
 export type ImpressionSupport = "yes" | "partly" | "no" | "unclear";
+export type FactIntentGap = "gap" | "aligned" | "unclear";
+export type ContextPointStatus = "found" | "unclear";
 
 export interface SourceCitation {
   title: string;
@@ -52,12 +54,27 @@ export interface ThreatFinding {
   explanation: string;
 }
 
+export interface ContextPoint {
+  status: ContextPointStatus;
+  reading: string;
+}
+
+export interface BroaderContext {
+  subjectResponse: ContextPoint;
+  howCommon: ContextPoint;
+  ordinaryFailure: ContextPoint;
+  concealmentHistory: ContextPoint;
+}
+
 export interface IntentReview {
   inferredImpression: string;
   howClaimsCreateImpression: string;
   contextChangesImpression: ContextChange;
   fullerContext: string;
   evidenceSupportsImpression: ImpressionSupport;
+  factIntentGap: FactIntentGap;
+  factIntentGapExplanation: string;
+  broaderContext: BroaderContext;
   carefulReaderChecks: string[];
   sources: SourceCitation[];
 }

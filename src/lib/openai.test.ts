@@ -20,4 +20,33 @@ describe("batched on-screen text reading", () => {
       ),
     ).toEqual(["SENT TO A THIRD PARTY.", "", "YOUR ENEMY THE DEVIL"]);
   });
+
+  it("keeps later-batch OCR when the model uses filename numbers or zero-based indexes", () => {
+    expect(
+      textFromOcrJson(
+        JSON.stringify({
+          frames: [
+            { index: 5, text: "NUMBER 4" },
+            { index: 6, text: "VIZIO" },
+            { index: 7, text: "11 MILLION TVS TRACKED." },
+            { index: 8, text: "HE SWITCHED IT OFF." },
+          ],
+        }),
+        4,
+      ),
+    ).toEqual(["NUMBER 4", "VIZIO", "11 MILLION TVS TRACKED.", "HE SWITCHED IT OFF."]);
+    expect(
+      textFromOcrJson(
+        "```json\n" +
+          JSON.stringify({
+            frames: [
+              { index: 0, text: "5 SATANIC TECH BRANDS" },
+              { index: 1, text: "IN YOUR HOME" },
+            ],
+          }) +
+          "\n```",
+        2,
+      ),
+    ).toEqual(["5 SATANIC TECH BRANDS", "IN YOUR HOME"]);
+  });
 });

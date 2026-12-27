@@ -2,7 +2,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  CAPTION_BAND_CHANGE,
+  MAX_OCR_CANDIDATE_FRAMES,
   MAX_OCR_FRAMES,
+  TITLE_BAND_CHANGE,
   TRANSCRIBE_MAX_BYTES,
   TRANSCRIBE_MAX_CHUNK_SECONDS,
 } from "./limits";
@@ -233,14 +236,93 @@ export async function prepareAudioForTranscription(
 
 export function planFrameCapture(
   durationSeconds: number,
-  maxFrames = MAX_OCR_FRAMES,
-): { interval: number; maxFrames: number } {
+  maxFrames = MAX_OCR_CANDIDATE_FRAMES,
+): { interval: number; maxFrames: number; fps: number } {
   const duration = Math.max(durationSeconds, 1);
   const cap = Math.max(1, maxFrames);
   if (duration <= cap) {
-    return { interval: 1, maxFrames: Math.max(1, Math.ceil(duration)) };
+    return { interval: 1, maxFrames: Math.max(1, Math.ceil(duration)), fps: 1 };
   }
-  return { interval: duration / cap, maxFrames: cap };
+  const interval = duration / cap;
+  return { interval, maxFrames: cap, fps: 1 / interval };
+}
+
+export function meanAbsDiff(left: Uint8Array, right: Uint8Array): number {
+  const length = Math.min(left.length, right.length);
+  if (length === 0) return 0;
+  let sum = 0;
+  for (let index = 0; index < length; index += 1) {
+    sum += Math.abs(left[index] - right[index]);
+  }
+  return sum / length;
+}
+
+export interface CaptionBandFrame {
+  bottom: Uint8Array;
+  center: Uint8Array;
+}
+
+export function selectCaptionChangeIndexes(
+  frames: CaptionBandFrame[],
+  options?: {
+    bottomThreshold?: number;
+    centerThreshold?: number;
+    maxFrames?: number;
+  },
+): number[] {
+  if (frames.length === 0) return [];
+  const bottomThreshold = options?.bottomThreshold ?? CAPTION_BAND_CHANGE;
+  const centerThreshold = options?.centerThreshold ?? TITLE_BAND_CHANGE;
+  const maxFrames = options?.maxFrames ?? MAX_OCR_FRAMES;
+  const kept = [0];
+  let last = frames[0];
+  for (let index = 1; index < frames.length; index += 1) {
+    const frame = frames[index];
+    const captionChanged = meanAbsDiff(frame.bottom, last.bottom) >= bottomThreshold;
+    const titleChanged = meanAbsDiff(frame.center, last.center) >= centerThreshold;
+    if (captionChanged || titleChanged) {
+      kept.push(index);
+      last = frame;
+    }
+  }
+  const lastIndex = frames.length - 1;
+  if (kept[kept.length - 1] !== lastIndex) kept.push(lastIndex);
+  return selectEvenly(kept, Math.max(1, maxFrames));
+}
+
+function splitBandFrames(raw: Buffer, frameSize: number): Uint8Array[] {
+  const frames: Uint8Array[] = [];
+  for (let offset = 0; offset + frameSize <= raw.length; offset += frameSize) {
+    frames.push(new Uint8Array(raw.subarray(offset, offset + frameSize)));
+  }
+  return frames;
+}
+
+async function readBandFrames(
+  videoPath: string,
+  filter: string,
+  frameSize: number,
+  label: string,
+): Promise<Uint8Array[]> {
+  const rawPath = `${videoPath}.${label}.${frameSize}.gray`;
+  try {
+    await run("ffmpeg", [
+      "-y",
+      "-i",
+      videoPath,
+      "-vf",
+      filter,
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "gray",
+      rawPath,
+    ]);
+    const raw = await fs.readFile(rawPath);
+    return splitBandFrames(raw, frameSize);
+  } finally {
+    await fs.rm(rawPath, { force: true });
+  }
 }
 
 export function selectEvenly<T>(items: T[], max: number): T[] {
@@ -261,24 +343,72 @@ export async function extractFrames(videoPath: string, framesDir: string): Promi
   await fs.mkdir(framesDir, { recursive: true });
   const duration = await probeDurationSeconds(videoPath);
   const plan = planFrameCapture(duration);
-  const pattern = path.join(framesDir, "frame-%03d.jpg");
+  const candidateDir = path.join(framesDir, "candidates");
+  await fs.mkdir(candidateDir, { recursive: true });
+  const pattern = path.join(candidateDir, "candidate-%03d.jpg");
   await run("ffmpeg", [
     "-y",
     "-i",
     videoPath,
     "-vf",
-    `fps=1/${plan.interval},scale=720:-2`,
+    `fps=${plan.fps},scale=720:-2`,
     "-frames:v",
     String(plan.maxFrames),
     "-q:v",
     "4",
     pattern,
   ]);
-  const files = (await fs.readdir(framesDir))
+  const candidates = (await fs.readdir(candidateDir))
     .filter((name) => name.endsWith(".jpg"))
     .sort()
-    .map((name) => path.join(framesDir, name));
-  return selectEvenly(files, plan.maxFrames);
+    .map((name) => path.join(candidateDir, name));
+  if (candidates.length === 0) return [];
+
+  const fpsFilter = `fps=${plan.fps}`;
+  const bottomSize = 80 * 24;
+  const centerSize = 80 * 24;
+  let selectedIndexes = candidates.map((_, index) => index);
+  try {
+    const [bottomFrames, centerFrames] = await Promise.all([
+      readBandFrames(
+        videoPath,
+        `${fpsFilter},crop=iw:ih*0.22:0:ih*0.70,scale=80:24,format=gray`,
+        bottomSize,
+        "caption",
+      ),
+      readBandFrames(
+        videoPath,
+        `${fpsFilter},crop=iw:ih*0.28:0:ih*0.32,scale=80:24,format=gray`,
+        centerSize,
+        "title",
+      ),
+    ]);
+    const count = Math.min(candidates.length, bottomFrames.length, centerFrames.length);
+    if (count > 0) {
+      selectedIndexes = selectCaptionChangeIndexes(
+        Array.from({ length: count }, (_, index) => ({
+          bottom: bottomFrames[index],
+          center: centerFrames[index],
+        })),
+      );
+    }
+  } catch {
+    selectedIndexes = selectEvenly(
+      candidates.map((_, index) => index),
+      MAX_OCR_FRAMES,
+    );
+  }
+
+  const selected: string[] = [];
+  for (const [offset, candidateIndex] of selectedIndexes.entries()) {
+    const source = candidates[candidateIndex];
+    if (!source) continue;
+    const target = path.join(framesDir, `frame-${String(offset + 1).padStart(3, "0")}.jpg`);
+    await fs.copyFile(source, target);
+    selected.push(target);
+  }
+  await fs.rm(candidateDir, { recursive: true, force: true });
+  return selected;
 }
 
 export function extensionFor(filename: string, contentType: string): string {

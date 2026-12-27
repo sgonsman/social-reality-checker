@@ -34,4 +34,16 @@ describe("combineTranscript", () => {
     expect(combined.text).toContain("YOUR ENEMY THE DEVIL");
     expect(combined.text).toContain("PROWLS AROUND LIKE");
   });
+
+  it("keeps later caption lines that OCR returned and does not invent missing words", () => {
+    const onScreen = collectOnScreenText([
+      "TONIGHT WE ARE COUNTING DOWN FIVE TECH",
+      "NUMBER 4\nVIZIO\n11 MILLION TVS TRACKED.",
+      "YOUR ENEMY THE DEVIL\nPROWLS AROUND LIKE",
+    ]);
+    expect(onScreen).toContain("TONIGHT WE ARE COUNTING DOWN FIVE TECH");
+    expect(onScreen).toContain("VIZIO");
+    expect(onScreen).toContain("YOUR ENEMY THE DEVIL");
+    expect(onScreen).not.toContain("BRANDS IN YOUR HOME");
+  });
 });

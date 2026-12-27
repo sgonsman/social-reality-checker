@@ -10,8 +10,10 @@ import {
   planTranscriptionChunks,
   extractFrames,
   prepareAudioForTranscription,
+  selectCaptionChangeIndexes,
   selectEvenly,
 } from "./media";
+import { MAX_OCR_FRAMES } from "./limits";
 
 const tempDirs: string[] = [];
 
@@ -69,20 +71,50 @@ describe("transcription chunk planning", () => {
   });
 });
 
+function band(fill: number, size = 8): Uint8Array {
+  return new Uint8Array(Array.from({ length: size }, () => fill));
+}
+
 describe("frame capture planning", () => {
-  it("spreads a long recording across the whole duration instead of only the opening seconds", () => {
+  it("scans a long recording across the whole duration instead of only the opening seconds", () => {
     const plan = planFrameCapture(396);
-    expect(plan.maxFrames).toBe(16);
-    expect(plan.interval).toBeGreaterThan(20);
+    expect(plan.fps).toBe(1);
+    expect(plan.maxFrames).toBeGreaterThan(300);
     expect(plan.interval * (plan.maxFrames - 1)).toBeGreaterThan(300);
   });
 
   it("keeps one frame per second on a short clip", () => {
-    expect(planFrameCapture(8)).toEqual({ interval: 1, maxFrames: 8 });
+    expect(planFrameCapture(8)).toEqual({ interval: 1, maxFrames: 8, fps: 1 });
   });
 
   it("keeps the first and last items when thinning a long list", () => {
     expect(selectEvenly(["a", "b", "c", "d", "e"], 3)).toEqual(["a", "c", "e"]);
+  });
+
+  it("keeps frames when the caption or title band changes and drops repeats", () => {
+    const frames = [
+      { bottom: band(10), center: band(10) },
+      { bottom: band(10), center: band(10) },
+      { bottom: band(80), center: band(10) },
+      { bottom: band(80), center: band(10) },
+      { bottom: band(80), center: band(90) },
+    ];
+    expect(selectCaptionChangeIndexes(frames, { maxFrames: 8 })).toEqual([0, 2, 4]);
+  });
+
+  it("caps caption-change frames without dropping the start and end of the recording", () => {
+    const frames = Array.from({ length: 12 }, (_, index) => ({
+      bottom: band(index * 30),
+      center: band(index * 30),
+    }));
+    const selected = selectCaptionChangeIndexes(frames, {
+      bottomThreshold: 10,
+      centerThreshold: 10,
+      maxFrames: 4,
+    });
+    expect(selected[0]).toBe(0);
+    expect(selected[selected.length - 1]).toBe(11);
+    expect(selected.length).toBeLessThanOrEqual(4);
   });
 
   it("captures frames from the end of a longer clip, not only the opening", async () => {
@@ -105,8 +137,8 @@ describe("frame capture planning", () => {
       videoPath,
     ]);
     const frames = await extractFrames(videoPath, path.join(dir, "frames"));
-    expect(frames.length).toBeGreaterThanOrEqual(3);
-    expect(frames.length).toBeLessThanOrEqual(16);
+    expect(frames.length).toBeGreaterThanOrEqual(2);
+    expect(frames.length).toBeLessThanOrEqual(MAX_OCR_FRAMES);
   });
 });
 

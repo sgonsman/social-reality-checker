@@ -9,17 +9,26 @@ export const TRANSCRIBE_MAX_BYTES = 24 * 1024 * 1024;
 /** Keep each transcription request short enough for the API timeout. */
 export const TRANSCRIBE_MAX_CHUNK_SECONDS = 10 * 60;
 
-/** Sample on-screen text across the whole recording, with a hard cap. */
-export const MAX_OCR_FRAMES = 16;
+/** Keep on-screen frames when captions or title cards change, with a hard cap. */
+export const MAX_OCR_FRAMES = 48;
+
+/** Local 1 fps scan of a recording before caption-change selection. */
+export const MAX_OCR_CANDIDATE_FRAMES = 600;
 
 /** How many frames to send in one vision request. */
 export const OCR_BATCH_SIZE = 4;
+
+/** Mean pixel change in the caption strip that counts as a new on-screen line. */
+export const CAPTION_BAND_CHANGE = 18;
+
+/** Mean pixel change in the title-card band that counts as a new overlay. */
+export const TITLE_BAND_CHANGE = 15;
 
 /** Research the main claims so a long video does not explode search and model calls. */
 export const MAX_RESEARCH_CLAIMS = 8;
 
 /** Keep claim, intent, and report prompts from resending a full long transcript. */
-export const MAX_PROMPT_TRANSCRIPT_CHARS = 2800;
+export const MAX_PROMPT_TRANSCRIPT_CHARS = 3600;
 
 /** Source snippets in model prompts only need enough text to judge the hit. */
 export const MAX_SOURCE_SNIPPET_CHARS = 180;
