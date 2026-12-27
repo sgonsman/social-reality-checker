@@ -6,6 +6,7 @@ import { countTavily } from "./usage";
 export async function searchClaim(
   query: string,
   meta: { jobId: string; claimId: string },
+  options: { timeRange?: "year" } = {},
 ): Promise<SourceCitation[]> {
   const config = tavilyConfig();
   const started = Date.now();
@@ -22,7 +23,9 @@ export async function searchClaim(
         query,
         search_depth: "basic",
         include_answer: false,
+        include_published_date: true,
         max_results: 4,
+        ...(options.timeRange ? { time_range: options.timeRange } : {}),
       }),
       signal: AbortSignal.timeout(30000),
     });
@@ -36,7 +39,7 @@ export async function searchClaim(
       throw new Error(`Search failed (${response.status}).`);
     }
     const json = (await response.json()) as {
-      results?: { title?: string; url?: string; content?: string }[];
+      results?: { title?: string; url?: string; content?: string; published_date?: string | null }[];
     };
     const results = (json.results ?? [])
       .filter((item) => item.url)
@@ -44,6 +47,7 @@ export async function searchClaim(
         title: item.title?.trim() || item.url || "Untitled source",
         url: item.url as string,
         snippet: item.content?.trim() || "",
+        publishedDate: item.published_date?.trim() || undefined,
       }));
     logJob(
       meta.jobId,

@@ -17,6 +17,18 @@ const INSTRUCTION =
 const BELIEF =
   /\b(believe|the truth is|they don'?t want you to know|wake up|fbi|warning|you are being|everyone needs to know)\b/i;
 
+const GENERIC_ADVICE_TERMS = new Set([
+  "change",
+  "changing",
+  "iphone",
+  "android",
+  "phone",
+  "settings",
+  "setting",
+  "immediately",
+  "people",
+]);
+
 const STOPWORDS = new Set([
   "about",
   "after",
@@ -162,9 +174,11 @@ function researchText(findings: ClaimFinding[], extraSources: SourceCitation[] =
 }
 
 function mentionsAdvice(text: string, advice: DetectedAdvice): boolean {
-  if (advice.keyTerms.length === 0) return false;
-  const hits = advice.keyTerms.filter((term) => text.includes(term));
-  return hits.length >= Math.min(2, advice.keyTerms.length);
+  const distinctive = advice.keyTerms.filter((term) => !GENERIC_ADVICE_TERMS.has(term));
+  const terms = distinctive.length > 0 ? distinctive : advice.keyTerms;
+  if (terms.length === 0) return false;
+  const hits = terms.filter((term) => text.includes(term));
+  return hits.length >= Math.min(1, terms.length) && (distinctive.length === 0 || hits.length >= 1);
 }
 
 export function claimResearchAnswersFunction(

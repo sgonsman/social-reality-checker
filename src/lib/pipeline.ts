@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectRecommendedAdvice, planAdviceSearches } from "./advice";
-import { claimsFromModelJson, limitClaims, splitClaims } from "./claims";
+import { claimsFromModelJson, limitClaims, mergeThinClaims, splitClaims } from "./claims";
+import { detectUnfamiliarTerms, planTermSearches } from "./terms";
 import { confirmationMessage, decideMissingVideo, hasUsableText } from "./confirm";
 import { missingKeyNames } from "./env";
 import { fetchPost, NeedsUploadError } from "./fetch-post";
@@ -20,6 +21,7 @@ import {
   normalizeIntentReview,
   normalizeReport,
   normalizeSources,
+  normalizeTermReview,
   validateReport,
 } from "./report";
 import { searchClaim } from "./search";
@@ -40,8 +42,10 @@ import { ensureJobDir } from "./workdir";
 const CLAIM_SYSTEM = `You split a social-media transcript into distinct factual claims.
 Return JSON: {"claims":[{"text":"...","isThreatClaim":false}]}
 Rules:
-- Keep each claim as one checkable statement.
-- Drop greetings, calls to subscribe, and pure opinion with no factual content.
+- Keep each claim as one checkable statement with enough substance to research.
+- Combine step-by-step navigation, such as "go to Apps" then "go to Safari", into the setting or action those steps support.
+- Merge duplicate or near-duplicate lines from audio and on-screen text.
+- Drop greetings, slogans, labels, calls to subscribe, thin fragments, and pure opinion with no factual content.
 - Mark isThreatClaim true only when the claim asserts danger, harm, attack, contamination, or a similar threat.
 - Do not invent claims that are not in the transcript.`;
 
@@ -55,6 +59,7 @@ Rules:
 - Name a persuasion tactic only when the transcript and sources show it. Allowed tactics: fear, outrage, missing context, fake authority, false urgency, cherry-picking, scapegoating, us versus them.
 - If sources are thin or off-topic, verdict must be unclear.
 - Include threat only when isThreatClaim is true. Threat assessment is separate from whether the wording is accurate.
+- If a source is dated, mention the date. Do not treat an old warning or article as current without newer evidence.
 - Stay neutral. Do not scold the viewer.`;
 
 const INTENT_SYSTEM = `You review what a social-media post asks the reader to believe.
@@ -110,6 +115,30 @@ Rules:
 - If the sources do not show what a setting, product, or claim does, say it is unclear.
 - If the sources do not support the stated reason or urgency, use unsupported or unclear. Do not fill gaps with a guessed warning.
 - Stay unbiased. Describe effects and tradeoffs. Do not tell the reader to follow or reject the advice.
+- If a cited warning or article is old, say the date and whether newer evidence was found.
+- Cite only URLs from the supplied sources.`;
+
+const TERM_SYSTEM = `You explain terms, warnings, products, or issues that a social-media post relies on and a reader may not know.
+Return JSON:
+{
+  "terms": [{
+    "term": "the term or issue",
+    "whatItIs": "plain language: what it is, from the supplied sources",
+    "whyItMatters": "why it matters in this post, from the supplied sources",
+    "currency": "current" | "dated" | "unclear",
+    "currencyExplanation": "whether it is still current, with the source date when the claim is time-sensitive",
+    "sources": [{"title":"", "url":"", "snippet":"", "publishedDate":""}]
+  }],
+  "shortSummary": "short first-screen explanation of each term",
+  "sources": [{"title":"", "url":"", "snippet":"", "publishedDate":""}]
+}
+Rules:
+- Use only the supplied sources. Do not invent URLs, definitions, warnings, or dates.
+- If the sources do not say what a term is or why it matters, say it is unclear.
+- When a warning or issue is time-sensitive, use recent sources if they were supplied.
+- If the best source is old, give the date and say whether newer evidence was found.
+- If currency cannot be established, set currency to unclear.
+- Stay unbiased. Do not tell the reader what to do.
 - Cite only URLs from the supplied sources.`;
 
 const REPORT_SYSTEM = `You write a short unbiased summary of a claim-by-claim fact check.
@@ -315,6 +344,7 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   if (claims.length === 0) {
     claims = splitClaims(transcript.text);
   }
+  claims = mergeThinClaims(claims);
   const foundCount = claims.length;
   claims = limitClaims(claims);
   job = updateJob(jobId, { claims }) ?? job;
@@ -334,25 +364,48 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
   for (const item of advicePlan.queries) {
     try {
       adviceSources.push(
-        ...normalizeSources(await searchClaim(item.query, { jobId, claimId: item.id })),
+        ...normalizeSources(
+          await searchClaim(item.query, { jobId, claimId: item.id }, { timeRange: "year" }),
+        ),
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : "Advice search failed.";
       logJobError(jobId, `advice search ${item.id} failed: ${message}`);
     }
   }
+  const detectedTerms = detectUnfamiliarTerms(transcript.text, claims);
+  const termPlan = planTermSearches(detectedTerms, findings, adviceSources);
+  const termSources: SourceCitation[] = [];
+  for (const item of termPlan.queries) {
+    try {
+      termSources.push(
+        ...normalizeSources(
+          await searchClaim(
+            item.query,
+            { jobId, claimId: item.id },
+            item.timeRange ? { timeRange: item.timeRange } : {},
+          ),
+        ),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Term search failed.";
+      logJobError(jobId, `term search ${item.id} failed: ${message}`);
+    }
+  }
   const reused = [
-    advicePlan.reusedFunction ? "what the advice does" : "",
-    advicePlan.reusedConsequences ? "consequences" : "",
+    detectedAdvice.recommendsActionOrBelief && advicePlan.reusedFunction ? "what the advice does" : "",
+    detectedAdvice.recommendsActionOrBelief && advicePlan.reusedConsequences ? "consequences" : "",
+    detectedTerms.length > 0 && termPlan.reusedDefinition ? "what a term is" : "",
+    detectedTerms.length > 0 && termPlan.reusedCurrency ? "whether an issue is current" : "",
   ].filter(Boolean);
   job = finishStep(
     job,
     "research",
-    detectedAdvice.recommendsActionOrBelief
-      ? `Checked ${findings.length} of ${claims.length}. Advice searches: ${advicePlan.queries.length}${
-          reused.length ? `. Reused claim research for ${reused.join(" and ")}` : ""
-        }.`
-      : `Checked ${findings.length} of ${claims.length}.`,
+    `Checked ${findings.length} of ${claims.length}.${
+      detectedAdvice.recommendsActionOrBelief ? ` Advice searches: ${advicePlan.queries.length}.` : ""
+    }${detectedTerms.length > 0 ? ` Term searches: ${termPlan.queries.length}.` : ""}${
+      reused.length ? ` Reused earlier research for ${reused.join(" and ")}.` : ""
+    }`,
   );
 
   job = beginStep(job, "review_intent");
@@ -413,6 +466,35 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     mergedAdviceSources,
     detectedAdvice,
   );
+  const mergedTermSources = mergeAdviceSources(findings, [...adviceSources, ...termSources]);
+  let termRaw: unknown = {};
+  if (detectedTerms.length > 0) {
+    try {
+      termRaw = await completeJson(
+        TERM_SYSTEM,
+        JSON.stringify({
+          task: "term-review",
+          transcript: promptTranscript,
+          terms: detectedTerms,
+          claims: compactClaimFindings(findings),
+          sources: compactSources(mergedTermSources),
+        }),
+        { jobId, purpose: "review terms" },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Term review model call failed.";
+      logJobError(jobId, `term review fell back to a local reading: ${message}`);
+      termRaw = {};
+    }
+  }
+  const termReview = normalizeTermReview(
+    termRaw && typeof termRaw === "object"
+      ? { ...(termRaw as Record<string, unknown>), sources: mergedTermSources }
+      : { sources: mergedTermSources },
+    findings,
+    mergedTermSources,
+    detectedTerms,
+  );
   job = finishStep(job, "review_intent");
 
   job = beginStep(job, "report");
@@ -421,6 +503,7 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     "A screen recording can miss comments, later edits, or context outside the frame.",
     "The claim verdicts and the review of what the post asks the reader to believe are separate readings.",
     "The review of a recommended action or belief uses public sources found at run time. Missing sources are reported as unclear.",
+    "Term and currency readings use public sources found at run time. If a source is old or undated, the report says so or marks currency unclear.",
   ];
   if (foundCount > claims.length) {
     limitations.push(
@@ -445,6 +528,13 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
           reasonAndUrgency: adviceReview.reasonAndUrgency,
           shortSummary: adviceReview.shortSummary,
         },
+        terms: termReview.terms.map((item) => ({
+          term: item.term,
+          whatItIs: item.whatItIs,
+          whyItMatters: item.whyItMatters,
+          currency: item.currency,
+          currencyExplanation: item.currencyExplanation,
+        })),
       }),
       { jobId, purpose: "write report" },
     );
@@ -461,6 +551,9 @@ async function finishFromTranscript(job: JobRecord, transcript: CombinedTranscri
     adviceReview,
     mergedAdviceSources,
     detectedAdvice,
+    termReview,
+    mergedTermSources,
+    detectedTerms,
   );
   const issues = validateReport(report);
   if (issues.length > 0) {

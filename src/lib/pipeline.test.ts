@@ -86,6 +86,22 @@ describe("pipeline transcript confirmation", () => {
           ],
         };
       }
+      if (user.includes("term-review")) {
+        return {
+          terms: [
+            {
+              term: "FBI",
+              whatItIs: "It is unclear from the sources found in this check.",
+              whyItMatters: "The post cites a warning.",
+              currency: "unclear",
+              currencyExplanation: "It is unclear whether this is still current.",
+              sources: [],
+            },
+          ],
+          shortSummary: "The cited warning remains unclear.",
+          sources: [],
+        };
+      }
       if (user.includes("intent-review")) {
         return {
           inferredImpression: "The post asks the reader to treat the boil notice as the main event.",
@@ -244,6 +260,30 @@ describe("pipeline transcript confirmation", () => {
           ],
         };
       }
+      if (user.includes("term-review")) {
+        return {
+          terms: [
+            {
+              term: "FBI",
+              whatItIs: "It is unclear from the sources found in this check.",
+              whyItMatters: "The post cites a warning.",
+              currency: "unclear",
+              currencyExplanation:
+                "The best dated source found in this check is from 2024-12-18. No newer evidence was found, so it is unclear whether this is still current.",
+              sources: [
+                {
+                  title: "Warning recap",
+                  url: "https://example.com/warning-2024",
+                  snippet: "A 2024 article described the warning.",
+                  publishedDate: "2024-12-18",
+                },
+              ],
+            },
+          ],
+          shortSummary: "The cited warning is dated.",
+          sources: [],
+        };
+      }
       if (user.includes("intent-review")) {
         return {
           inferredImpression: "The post asks the reader to change iPhone settings immediately.",
@@ -297,13 +337,14 @@ describe("pipeline transcript confirmation", () => {
       }
       return { summary: "The settings recommendation remains unclear.", overall: "unclear", limitations: [] };
     });
-    searchClaim.mockImplementation(async (query: string, meta: { claimId: string }) => {
-      if (meta.claimId.startsWith("advice-")) {
+    searchClaim.mockImplementation(async (_query: string, meta: { claimId: string }) => {
+      if (meta.claimId.startsWith("advice-") || meta.claimId.startsWith("term-")) {
         return [
           {
             title: "Apple Significant Locations",
             url: "https://example.com/apple-significant-locations",
             snippet: "Significant Locations stores places you visit.",
+            publishedDate: "2026-03-01",
           },
         ];
       }
@@ -329,7 +370,12 @@ describe("pipeline transcript confirmation", () => {
     );
     expect(adviceSearches.length).toBeGreaterThan(0);
     expect(adviceSearches.length).toBeLessThanOrEqual(2);
-    expect(searchClaim.mock.calls.length).toBeLessThanOrEqual(3);
+    const termSearches = searchClaim.mock.calls.filter((call) =>
+      String(call[1]?.claimId ?? "").startsWith("term-"),
+    );
+    expect(termSearches.length).toBeLessThanOrEqual(2);
+    expect(searchClaim.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(job?.report?.termReview.terms.length).toBeGreaterThan(0);
   });
 
   it("asks for a screen recording when the fetch fails and no text was acquired", async () => {

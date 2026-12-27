@@ -30,6 +30,12 @@ export const MAX_RESEARCH_CLAIMS = 8;
 /** Extra searches for a recommended action and its consequences. Never an open-ended pass. */
 export const MAX_ADVICE_SEARCHES = 2;
 
+/** Extra searches for unfamiliar terms, warnings, and whether an issue is still current. */
+export const MAX_TERM_SEARCHES = 2;
+
+/** A source older than this many months is treated as dated for a time-sensitive claim. */
+export const CURRENT_SOURCE_MONTHS = 18;
+
 /** Keep claim, intent, and report prompts from resending a full long transcript. */
 export const MAX_PROMPT_TRANSCRIPT_CHARS = 3600;
 

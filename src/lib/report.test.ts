@@ -176,11 +176,13 @@ describe("report structure", () => {
         id: "claim-1",
         claim: finding.claim,
         verdict: "contradicted",
+        explanation: finding.explanation,
       },
     ]);
     expect(short.asksReaderToBelieve).toMatch(/water was poisoned/i);
     expect(short.factIntentGap).toBe("gap");
     expect(short.adviceReview.recommendsActionOrBelief).toBe(false);
+    expect(short.termReview.terms).toEqual([]);
     expect(short.broaderContext.subjectResponse.status).toBe("unclear");
     expect(short).not.toHaveProperty("limitations");
   });
@@ -400,6 +402,78 @@ describe("report structure", () => {
     expect(issues.length).toBeGreaterThan(0);
     expect(issues.some((issue) => issue.path === "intentReview")).toBe(true);
     expect(issues.some((issue) => issue.path === "adviceReview")).toBe(true);
+    expect(issues.some((issue) => issue.path === "termReview")).toBe(true);
+  });
+
+  it("keeps a dated warning from being treated as current", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "FBI warns Apple and Android users to avoid RCS messaging.",
+        isThreatClaim: true,
+      },
+      {
+        verdict: "supported",
+        explanation: "A 2024 article reported the warning.",
+        sources: [
+          {
+            title: "FBI warns users to avoid RCS messaging",
+            url: "https://example.com/rcs-2024",
+            snippet: "The article describes the warning.",
+            publishedDate: "2024-12-18",
+          },
+        ],
+        sourceStance: "mainstream",
+        contradictions: [],
+        persuasionTactics: [],
+        isThreatClaim: true,
+        threat: {
+          assessment: "unclear",
+          confidence: "low",
+          explanation: "The dated article does not show whether the issue is still current.",
+        },
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The warning claim matches a 2024 article.", overall: "supported" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The post asks the reader to treat RCS messaging as a current danger.",
+        howClaimsCreateImpression: "A warning headline is used as urgent advice.",
+        contextChangesImpression: "unclear",
+        fullerContext: "The cited article is from 2024.",
+        evidenceSupportsImpression: "unclear",
+        carefulReaderChecks: ["Check whether a newer official notice exists."],
+        sources: finding.sources,
+      },
+      undefined,
+      [],
+      undefined,
+      {
+        terms: [
+          {
+            term: "RCS",
+            whatItIs: "RCS is a messaging protocol.",
+            whyItMatters: "The post uses the warning as a reason to change settings.",
+            currency: "current",
+            currencyExplanation: "The issue is still current.",
+            sources: finding.sources,
+          },
+        ],
+        shortSummary: "RCS is a messaging protocol.",
+        sources: finding.sources,
+      },
+      finding.sources,
+      [{ term: "RCS", timeSensitive: true }],
+    );
+    expect(validateReport(report)).toEqual([]);
+    expect(report.termReview.terms[0].currency).toBe("dated");
+    expect(report.termReview.terms[0].currencyExplanation).toMatch(/2024-12-18/);
+    const short = shortReportView(report);
+    expect(short.termReview.terms[0].whatItIs).toMatch(/messaging protocol/i);
+    expect(short.claims[0].explanation).toMatch(/2024/);
   });
 });
 

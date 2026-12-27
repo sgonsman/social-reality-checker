@@ -1,5 +1,11 @@
 import { detectRecommendedAdvice, type DetectedAdvice } from "./advice";
 import {
+  assessTermCurrency,
+  detectUnfamiliarTerms,
+  parseSourceDate,
+  type DetectedTerm,
+} from "./terms";
+import {
   MAX_PROMPT_SOURCES,
   MAX_PROMPT_TRANSCRIPT_CHARS,
   MAX_SOURCE_SNIPPET_CHARS,
@@ -21,6 +27,9 @@ import type {
   ReasonUrgencySupport,
   SourceCitation,
   SourceStance,
+  TermCurrency,
+  TermExplanation,
+  TermReview,
   ThreatAssessment,
   ThreatFinding,
   Verdict,
@@ -42,6 +51,7 @@ const FACT_INTENT_GAP: FactIntentGap[] = ["gap", "aligned", "unclear"];
 const CONTEXT_POINT_STATUS: ContextPointStatus[] = ["found", "unclear"];
 const ADVICE_KIND: AdviceKind[] = ["action", "belief", "none"];
 const REASON_URGENCY: ReasonUrgencySupport[] = ["supported", "partly", "unsupported", "unclear"];
+const TERM_CURRENCY: TermCurrency[] = ["current", "dated", "unclear"];
 const UNCLEAR_CONTEXT = "It is unclear from the sources found in this check.";
 const UNCLEAR_ADVICE = "It is unclear from the sources found in this check.";
 const NO_ADVICE = "This post did not recommend a specific action or belief to adopt.";
@@ -96,6 +106,10 @@ export function normalizeSources(value: unknown): SourceCitation[] {
       url,
       snippet: asString(record.snippet) || asString(record.content),
       publisher: asString(record.publisher) || undefined,
+      publishedDate:
+        parseSourceDate(record.publishedDate) ||
+        parseSourceDate(record.published_date) ||
+        undefined,
     });
   }
   return sources;
@@ -336,6 +350,115 @@ function compactAdviceLine(text: string, max = 220): string {
   return `${compact.slice(0, Math.max(0, max - 1))}…`;
 }
 
+const NO_TERMS = "This post did not rely on an unfamiliar term, warning, product, or issue that needed a separate explanation.";
+const UNCLEAR_TERM = "It is unclear from the sources found in this check.";
+
+export function fallbackTermReview(
+  claims: ClaimFinding[],
+  extraSources: SourceCitation[] = [],
+  detected: DetectedTerm[] = detectUnfamiliarTerms(claims.map((claim) => claim.claim).join(" ")),
+): TermReview {
+  const sources = mergeAdviceSources(claims, extraSources);
+  if (detected.length === 0) {
+    return { terms: [], shortSummary: NO_TERMS, sources: [] };
+  }
+  const terms = detected.map((item) => {
+    const assessed = assessTermCurrency(sources, item.timeSensitive);
+    return {
+      term: item.term,
+      whatItIs: UNCLEAR_TERM,
+      whyItMatters: UNCLEAR_TERM,
+      currency: assessed.currency,
+      currencyExplanation: assessed.explanation,
+      sources,
+    };
+  });
+  return {
+    terms,
+    shortSummary: terms
+      .map(
+        (item) =>
+          `${item.term}: ${item.whatItIs} Why it matters: ${item.whyItMatters} Whether it is still current: ${item.currencyExplanation}`,
+      )
+      .join(" "),
+    sources,
+  };
+}
+
+export function normalizeTermReview(
+  raw: unknown,
+  claims: ClaimFinding[],
+  extraSources: SourceCitation[] = [],
+  detected: DetectedTerm[] = detectUnfamiliarTerms(claims.map((claim) => claim.claim).join(" ")),
+): TermReview {
+  const fallback = fallbackTermReview(claims, extraSources, detected);
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const sources = normalizeSources(record.sources);
+  const mergedSources = sources.length > 0 ? sources : extraSources.length > 0 ? extraSources : fallback.sources;
+  if (detected.length === 0 && !Array.isArray(record.terms)) {
+    return { terms: [], shortSummary: NO_TERMS, sources: [] };
+  }
+  const rawTerms = Array.isArray(record.terms) ? record.terms : [];
+  const terms: TermExplanation[] = (detected.length > 0 ? detected : rawTerms.map((item) => {
+    const term = item && typeof item === "object" ? asString((item as { term?: unknown }).term) : "";
+    return { term, timeSensitive: true };
+  })).filter((item) => item.term).map((item) => {
+    const match = rawTerms.find(
+      (entry) =>
+        entry &&
+        typeof entry === "object" &&
+        asString((entry as { term?: unknown }).term).toLowerCase() === item.term.toLowerCase(),
+    );
+    const entry = match && typeof match === "object" ? (match as Record<string, unknown>) : {};
+    const termSources = normalizeSources(entry.sources);
+    const usedSources = termSources.length > 0 ? termSources : mergedSources;
+    const assessed = assessTermCurrency(usedSources, item.timeSensitive);
+    const modelCurrency = oneOf(entry.currency, TERM_CURRENCY, assessed.currency);
+    const currency =
+      assessed.currency === "dated" || assessed.currency === "unclear" ? assessed.currency : modelCurrency;
+    return {
+      term: item.term,
+      whatItIs: asString(entry.whatItIs) || UNCLEAR_TERM,
+      whyItMatters: asString(entry.whyItMatters) || UNCLEAR_TERM,
+      currency,
+      currencyExplanation: asString(entry.currencyExplanation) || assessed.explanation,
+      sources: usedSources,
+    };
+  });
+  if (terms.length === 0) return fallback;
+  for (const term of terms) {
+    const assessed = assessTermCurrency(term.sources, true);
+    if (assessed.currency === "dated") {
+      term.currency = "dated";
+      if (!term.currencyExplanation.includes(assessed.newestDate ?? "from")) {
+        term.currencyExplanation = assessed.explanation;
+      }
+    }
+    if (assessed.currency === "unclear" && term.currency === "current") {
+      term.currency = "unclear";
+      term.currencyExplanation = assessed.explanation;
+    }
+    if (term.sources.length === 0) {
+      term.whatItIs = UNCLEAR_TERM;
+      term.whyItMatters = UNCLEAR_TERM;
+      term.currency = "unclear";
+      term.currencyExplanation = UNCLEAR_TERM;
+    }
+  }
+  return {
+    terms,
+    shortSummary:
+      asString(record.shortSummary) ||
+      terms
+        .map(
+          (item) =>
+            `${item.term}: ${item.whatItIs} Why it matters: ${item.whyItMatters} ${item.currencyExplanation}`,
+        )
+        .join(" "),
+    sources: mergedSources,
+  };
+}
+
 export function shortAdviceSummary(review: AdviceReview): string {
   if (!review.recommendsActionOrBelief) return NO_ADVICE;
   const asked = compactAdviceLine(review.requestedAction, 140);
@@ -386,7 +509,7 @@ export function compactCombinedTranscript(
 export function compactSources(
   sources: SourceCitation[],
   max = MAX_PROMPT_SOURCES,
-): Array<Pick<SourceCitation, "title" | "url" | "snippet">> {
+): Array<Pick<SourceCitation, "title" | "url" | "snippet" | "publishedDate">> {
   return sources.slice(0, max).map((source) => ({
     title: source.title,
     url: source.url,
@@ -394,6 +517,7 @@ export function compactSources(
       source.snippet.length <= MAX_SOURCE_SNIPPET_CHARS
         ? source.snippet
         : `${source.snippet.slice(0, MAX_SOURCE_SNIPPET_CHARS - 1)}…`,
+    publishedDate: source.publishedDate,
   }));
 }
 
@@ -474,6 +598,7 @@ export interface ShortClaimResult {
   id: string;
   claim: string;
   verdict: Verdict;
+  explanation: string;
 }
 
 export interface ShortReportView {
@@ -484,6 +609,7 @@ export interface ShortReportView {
   factIntentGap: FactIntentGap;
   factIntentGapExplanation: string;
   adviceReview: AdviceReview;
+  termReview: TermReview;
   broaderContext: BroaderContext;
 }
 
@@ -505,11 +631,13 @@ export function shortReportView(report: FactCheckReport): ShortReportView {
       id: claim.id,
       claim: claim.claim,
       verdict: claim.verdict,
+      explanation: claim.explanation,
     })),
     asksReaderToBelieve: review.inferredImpression,
     factIntentGap: gap.gap,
     factIntentGapExplanation: gap.explanation,
     adviceReview: report.adviceReview ?? fallbackAdviceReview(report.claims),
+    termReview: report.termReview ?? fallbackTermReview(report.claims),
     broaderContext: review.broaderContext ?? fallbackBroaderContext(),
   };
 }
@@ -586,6 +714,9 @@ export function normalizeReport(
   adviceRaw?: unknown,
   extraAdviceSources: SourceCitation[] = [],
   detectedAdvice?: DetectedAdvice,
+  termRaw?: unknown,
+  extraTermSources: SourceCitation[] = [],
+  detectedTerms?: DetectedTerm[],
 ): FactCheckReport {
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const summary =
@@ -603,6 +734,12 @@ export function normalizeReport(
       claims,
       extraAdviceSources,
       detectedAdvice,
+    ),
+    termReview: normalizeTermReview(
+      termRaw ?? record.termReview,
+      claims,
+      extraTermSources,
+      detectedTerms,
     ),
     limitations: [...new Set([...limitations, ...asStringArray(record.limitations)])],
   };
@@ -632,6 +769,7 @@ export function validateReport(report: unknown): ReportIssue[] {
   }
   issues.push(...validateIntentReview(record.intentReview));
   issues.push(...validateAdviceReview(record.adviceReview));
+  issues.push(...validateTermReview(record.termReview));
 
   record.claims.forEach((claim, index) => {
     const path = `claims[${index}]`;
@@ -829,6 +967,44 @@ function validateAdviceReview(value: unknown): ReportIssue[] {
       }
     });
   }
+  return issues;
+}
+
+function validateTermReview(value: unknown): ReportIssue[] {
+  const issues: ReportIssue[] = [];
+  if (!value || typeof value !== "object") {
+    return [{ path: "termReview", message: "Term review is required." }];
+  }
+  const review = value as Record<string, unknown>;
+  if (!asString(review.shortSummary)) {
+    issues.push({ path: "termReview.shortSummary", message: "Term-review summary is required." });
+  }
+  if (!Array.isArray(review.terms)) {
+    issues.push({ path: "termReview.terms", message: "Term explanations must be an array." });
+    return issues;
+  }
+  if (!Array.isArray(review.sources)) {
+    issues.push({ path: "termReview.sources", message: "Term-review sources must be an array." });
+  }
+  review.terms.forEach((term, index) => {
+    const path = `termReview.terms[${index}]`;
+    if (!term || typeof term !== "object") {
+      issues.push({ path, message: "Term explanation must be an object." });
+      return;
+    }
+    const item = term as Record<string, unknown>;
+    if (!asString(item.term)) issues.push({ path: `${path}.term`, message: "Term is required." });
+    if (!asString(item.whatItIs)) issues.push({ path: `${path}.whatItIs`, message: "Term definition is required." });
+    if (!asString(item.whyItMatters)) {
+      issues.push({ path: `${path}.whyItMatters`, message: "Why the term matters is required." });
+    }
+    if (!TERM_CURRENCY.includes(item.currency as TermCurrency)) {
+      issues.push({ path: `${path}.currency`, message: "Term currency is invalid." });
+    }
+    if (!asString(item.currencyExplanation)) {
+      issues.push({ path: `${path}.currencyExplanation`, message: "Currency explanation is required." });
+    }
+  });
   return issues;
 }
 

@@ -12,6 +12,8 @@ import type {
   ImpressionSupport,
   JobRecord,
   ReasonUrgencySupport,
+  SourceCitation,
+  TermCurrency,
   TranscriptSection,
   Verdict,
 } from "@/lib/types";
@@ -55,6 +57,31 @@ const REASON_URGENCY_LABEL: Record<ReasonUrgencySupport, string> = {
   unsupported: "Unsupported",
   unclear: "Unclear",
 };
+
+const CURRENCY_LABEL: Record<TermCurrency, string> = {
+  current: "Still current",
+  dated: "Best source is dated",
+  unclear: "Unclear whether this is still current",
+};
+
+function SourceList({ sources }: { sources: SourceCitation[] }) {
+  if (sources.length === 0) return <p className="mt-1 text-stone-600">No public source was attached.</p>;
+  return (
+    <ul className="mt-2 space-y-2">
+      {sources.map((source) => (
+        <li key={source.url}>
+          <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
+            {source.title}
+          </a>
+          {source.publishedDate ? (
+            <p className="text-sm text-stone-600">Dated {source.publishedDate}</p>
+          ) : null}
+          {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const CONTEXT_HEADINGS: Array<{ key: keyof BroaderContext; label: string }> = [
   { key: "subjectResponse", label: "How the subject addressed it" },
@@ -532,6 +559,25 @@ function ReportView({ report }: { report: FactCheckReport }) {
         ) : (
           <p className="mt-1 leading-7 text-stone-800">{short.adviceReview.shortSummary}</p>
         )}
+        <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">
+          Terms, warnings, and whether they are current
+        </h3>
+        {short.termReview.terms.length === 0 ? (
+          <p className="mt-1 leading-7 text-stone-800">{short.termReview.shortSummary}</p>
+        ) : (
+          <dl className="mt-2 space-y-3">
+            {short.termReview.terms.map((item) => (
+              <div key={item.term}>
+                <dt className="font-medium text-stone-800">{item.term}</dt>
+                <dd className="mt-1 leading-7 text-stone-800">What it is: {item.whatItIs}</dd>
+                <dd className="leading-7 text-stone-800">Why it matters: {item.whyItMatters}</dd>
+                <dd className="leading-7 text-stone-800">
+                  {CURRENCY_LABEL[item.currency]}. {item.currencyExplanation}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <h3 className="mt-5 text-sm font-semibold uppercase tracking-wide text-stone-500">Broader context</h3>
         <dl className="mt-2 space-y-3">
           {CONTEXT_HEADINGS.map((item) => (
@@ -556,7 +602,10 @@ function ReportView({ report }: { report: FactCheckReport }) {
                 >
                   {VERDICT_LABEL[claim.verdict]}
                 </span>
-                <span className="min-w-0 leading-7 text-stone-800">{claim.claim}</span>
+                <span className="min-w-0 leading-7 text-stone-800">
+                  {claim.claim}
+                  <span className="mt-1 block text-sm leading-6 text-stone-600">{claim.explanation}</span>
+                </span>
               </li>
             ))}
           </ul>
@@ -602,17 +651,36 @@ function ReportView({ report }: { report: FactCheckReport }) {
             {report.intentReview.sources.length > 0 && (
               <div className="mt-4">
                 <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Context sources</h3>
-                <ul className="mt-2 space-y-2">
-                  {report.intentReview.sources.map((source) => (
-                    <li key={source.url}>
-                      <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
-                        {source.title}
-                      </a>
-                      {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
-                    </li>
-                  ))}
-                </ul>
+                <SourceList sources={report.intentReview.sources} />
               </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-line bg-card p-5">
+            <h2 className="font-display text-2xl">Terms, warnings, and whether they are current</h2>
+            <p className="mt-2 text-sm text-stone-600">
+              This reading explains terms, warnings, products, or issues the post relies on, and whether the
+              cited sources are recent enough to treat the issue as current.
+            </p>
+            {report.termReview.terms.length === 0 ? (
+              <p className="mt-3 leading-7 text-stone-800">{report.termReview.shortSummary}</p>
+            ) : (
+              report.termReview.terms.map((item) => (
+                <div key={item.term} className="mt-4">
+                  <h3 className="font-display text-xl">{item.term}</h3>
+                  <p className="mt-1 leading-7 text-stone-800">What it is: {item.whatItIs}</p>
+                  <p className="mt-1 leading-7 text-stone-800">Why it matters: {item.whyItMatters}</p>
+                  <p className="mt-1 leading-7 text-stone-800">
+                    {CURRENCY_LABEL[item.currency]}. {item.currencyExplanation}
+                  </p>
+                  {item.sources.length > 0 && (
+                    <div className="mt-3">
+                      <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Sources</h4>
+                      <SourceList sources={item.sources} />
+                    </div>
+                  )}
+                </div>
+              ))
             )}
           </div>
 
@@ -644,16 +712,7 @@ function ReportView({ report }: { report: FactCheckReport }) {
             {report.adviceReview.sources.length > 0 && (
               <div className="mt-4">
                 <h3 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Advice sources</h3>
-                <ul className="mt-2 space-y-2">
-                  {report.adviceReview.sources.map((source) => (
-                    <li key={source.url}>
-                      <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
-                        {source.title}
-                      </a>
-                      {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
-                    </li>
-                  ))}
-                </ul>
+                <SourceList sources={report.adviceReview.sources} />
               </div>
             )}
           </div>
@@ -697,20 +756,7 @@ function ReportView({ report }: { report: FactCheckReport }) {
 
               <div className="mt-4">
                 <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-500">Sources</h4>
-                {claim.sources.length === 0 ? (
-                  <p className="mt-1 text-stone-600">No public source was attached.</p>
-                ) : (
-                  <ul className="mt-2 space-y-2">
-                    {claim.sources.map((source) => (
-                      <li key={source.url}>
-                        <a className="text-accent underline" href={source.url} target="_blank" rel="noreferrer">
-                          {source.title}
-                        </a>
-                        {source.snippet ? <p className="text-sm text-stone-600">{source.snippet}</p> : null}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <SourceList sources={claim.sources} />
               </div>
             </article>
           ))}
