@@ -176,12 +176,123 @@ describe("report structure", () => {
         id: "claim-1",
         claim: finding.claim,
         verdict: "contradicted",
+        explanation: finding.explanation,
       },
     ]);
     expect(short.asksReaderToBelieve).toMatch(/water was poisoned/i);
     expect(short.factIntentGap).toBe("gap");
+    expect(short.adviceReview.recommendsActionOrBelief).toBe(false);
+    expect(short.termReview.terms).toEqual([]);
     expect(short.broaderContext.subjectResponse.status).toBe("unclear");
     expect(short).not.toHaveProperty("limitations");
+  });
+
+  it("puts a short advice reading on the first screen when a post recommends an action", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "People need to change these iPhone settings right away.",
+        isThreatClaim: false,
+      },
+      {
+        verdict: "unclear",
+        explanation: "The clip recommends changing settings, but the sources do not settle the warning.",
+        sources: [
+          {
+            title: "Apple Significant Locations",
+            url: "https://example.com/apple-significant-locations",
+            snippet: "Significant Locations stores places you visit so the phone can learn routines.",
+          },
+        ],
+        sourceStance: "unknown",
+        contradictions: [],
+        persuasionTactics: ["false urgency"],
+        isThreatClaim: false,
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The settings claim remains unclear.", overall: "unclear" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The post asks the reader to treat an immediate settings change as necessary.",
+        howClaimsCreateImpression: "Urgency and a cited warning push a settings change.",
+        contextChangesImpression: "unclear",
+        fullerContext: "The sources found here do not settle the cited warning.",
+        evidenceSupportsImpression: "unclear",
+        carefulReaderChecks: ["Read the official setting documentation."],
+        sources: finding.sources,
+      },
+      {
+        recommendsActionOrBelief: true,
+        kind: "action",
+        requestedAction: "Change the named iPhone settings right away.",
+        whatItDoes: "Significant Locations stores places the phone uses to learn routines.",
+        reasonAndUrgency: "unclear",
+        reasonAndUrgencyExplanation:
+          "The sources found in this check do not show that the cited warning matches this settings list.",
+        consequences:
+          "Turning the setting off can limit location history and may reduce convenience features that use those routines.",
+        sources: finding.sources,
+      },
+      finding.sources,
+      {
+        recommendsActionOrBelief: true,
+        kind: "action",
+        requestedAction: "Change the named iPhone settings right away.",
+        statedReason: "The post cites a warning.",
+        keyTerms: ["iphone", "settings"],
+      },
+    );
+    expect(validateReport(report)).toEqual([]);
+    const short = shortReportView(report);
+    expect(short.adviceReview.requestedAction).toMatch(/iphone settings/i);
+    expect(short.adviceReview.whatItDoes).toMatch(/Significant Locations/i);
+    expect(short.adviceReview.reasonAndUrgency).toBe("unclear");
+    expect(short.adviceReview.consequences).toMatch(/convenience/i);
+    expect(short.adviceReview.shortSummary).toMatch(/If you follow or believe it/i);
+  });
+
+  it("keeps advice unclear when no public source is attached", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "People need to change these iPhone settings right away.",
+        isThreatClaim: false,
+      },
+      {
+        verdict: "unclear",
+        explanation: "No sources were found.",
+        sources: [],
+        sourceStance: "unknown",
+        contradictions: [],
+        persuasionTactics: [],
+        isThreatClaim: false,
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The settings claim remains unclear.", overall: "unclear" },
+      [finding],
+      [],
+      undefined,
+      {
+        recommendsActionOrBelief: true,
+        kind: "action",
+        requestedAction: "Change these iPhone settings right away.",
+        whatItDoes: "These settings stop the FBI from tracking the phone.",
+        reasonAndUrgency: "supported",
+        reasonAndUrgencyExplanation: "The FBI issued this warning.",
+        consequences: "The reader will be safe.",
+        sources: [],
+      },
+    );
+    expect(validateReport(report)).toEqual([]);
+    expect(report.adviceReview.reasonAndUrgency).toBe("unclear");
+    expect(report.adviceReview.whatItDoes).toMatch(/unclear/i);
+    expect(report.adviceReview.consequences).toMatch(/unclear/i);
+    expect(report.adviceReview.reasonAndUrgencyExplanation).not.toMatch(/FBI issued this warning/i);
   });
 
   it("calls out a gap when supported claims are used to push a broader takeaway", () => {
@@ -290,6 +401,79 @@ describe("report structure", () => {
     });
     expect(issues.length).toBeGreaterThan(0);
     expect(issues.some((issue) => issue.path === "intentReview")).toBe(true);
+    expect(issues.some((issue) => issue.path === "adviceReview")).toBe(true);
+    expect(issues.some((issue) => issue.path === "termReview")).toBe(true);
+  });
+
+  it("keeps a dated warning from being treated as current", () => {
+    const finding = normalizeClaimFinding(
+      {
+        id: "claim-1",
+        text: "FBI warns Apple and Android users to avoid RCS messaging.",
+        isThreatClaim: true,
+      },
+      {
+        verdict: "supported",
+        explanation: "A 2024 article reported the warning.",
+        sources: [
+          {
+            title: "FBI warns users to avoid RCS messaging",
+            url: "https://example.com/rcs-2024",
+            snippet: "The article describes the warning.",
+            publishedDate: "2024-12-18",
+          },
+        ],
+        sourceStance: "mainstream",
+        contradictions: [],
+        persuasionTactics: [],
+        isThreatClaim: true,
+        threat: {
+          assessment: "unclear",
+          confidence: "low",
+          explanation: "The dated article does not show whether the issue is still current.",
+        },
+      },
+      [],
+    );
+    const report = normalizeReport(
+      { summary: "The warning claim matches a 2024 article.", overall: "supported" },
+      [finding],
+      [],
+      {
+        inferredImpression: "The post asks the reader to treat RCS messaging as a current danger.",
+        howClaimsCreateImpression: "A warning headline is used as urgent advice.",
+        contextChangesImpression: "unclear",
+        fullerContext: "The cited article is from 2024.",
+        evidenceSupportsImpression: "unclear",
+        carefulReaderChecks: ["Check whether a newer official notice exists."],
+        sources: finding.sources,
+      },
+      undefined,
+      [],
+      undefined,
+      {
+        terms: [
+          {
+            term: "RCS",
+            whatItIs: "RCS is a messaging protocol.",
+            whyItMatters: "The post uses the warning as a reason to change settings.",
+            currency: "current",
+            currencyExplanation: "The issue is still current.",
+            sources: finding.sources,
+          },
+        ],
+        shortSummary: "RCS is a messaging protocol.",
+        sources: finding.sources,
+      },
+      finding.sources,
+      [{ term: "RCS", timeSensitive: true }],
+    );
+    expect(validateReport(report)).toEqual([]);
+    expect(report.termReview.terms[0].currency).toBe("dated");
+    expect(report.termReview.terms[0].currencyExplanation).toMatch(/2024-12-18/);
+    const short = shortReportView(report);
+    expect(short.termReview.terms[0].whatItIs).toMatch(/messaging protocol/i);
+    expect(short.claims[0].explanation).toMatch(/2024/);
   });
 });
 

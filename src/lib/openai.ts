@@ -11,6 +11,8 @@ export type OpenAIPurpose =
   | "split claims"
   | "research claim"
   | "review intent"
+  | "review advice"
+  | "review terms"
   | "write report";
 
 interface CallMeta {

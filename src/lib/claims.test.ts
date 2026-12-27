@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsFromModelJson, isThreatClaim, limitClaims, splitClaims } from "./claims";
+import { claimsFromModelJson, isThreatClaim, limitClaims, mergeThinClaims, splitClaims } from "./claims";
 
 const TRANSCRIPT = `[Audio]
 Hey everyone. The city water supply was poisoned last night. Share this before they delete it.
@@ -63,15 +63,41 @@ describe("splitClaims", () => {
     const limited = limitClaims(claims, 8);
     expect(limited).toHaveLength(8);
     expect(limited.filter((claim) => claim.isThreatClaim)).toHaveLength(2);
-    expect(limited.map((claim) => claim.id)).toEqual([
-      "claim-1",
-      "claim-2",
-      "claim-3",
-      "claim-4",
-      "claim-5",
-      "claim-6",
-      "claim-9",
-      "claim-10",
+    expect(limited.map((claim) => claim.text)).toEqual([
+      "Claim number 1 is a checkable statement.",
+      "Claim number 2 is a checkable statement.",
+      "Claim number 3 is a checkable statement.",
+      "Claim number 4 is a checkable statement.",
+      "Claim number 5 is a checkable statement.",
+      "Claim number 6 is a checkable statement.",
+      "Claim number 9 is a checkable statement.",
+      "Claim number 10 is a checkable statement.",
     ]);
+  });
+
+  it("merges thin navigation steps into the setting change they support", () => {
+    const merged = mergeThinClaims([
+      { id: "claim-1", text: "Change these settings on your iPhone.", isThreatClaim: false },
+      { id: "claim-2", text: "Go to Apps.", isThreatClaim: false },
+      { id: "claim-3", text: "Now go to Safari.", isThreatClaim: false },
+      { id: "claim-4", text: "Go down to Advanced.", isThreatClaim: false },
+      {
+        id: "claim-5",
+        text: "Shut off Privacy Preserving and Measurement.",
+        isThreatClaim: false,
+      },
+      { id: "claim-6", text: "FBI WARNING", isThreatClaim: false },
+      {
+        id: "claim-7",
+        text: "FBI warns Apple and Android users to avoid RCS messaging.",
+        isThreatClaim: true,
+      },
+    ]);
+    expect(merged.length).toBeLessThan(5);
+    expect(merged.some((claim) => /Privacy Preserving/i.test(claim.text) && /Safari/i.test(claim.text))).toBe(
+      true,
+    );
+    expect(merged.some((claim) => /^Go to Apps\.?$/i.test(claim.text))).toBe(false);
+    expect(merged.some((claim) => /RCS messaging/i.test(claim.text))).toBe(true);
   });
 });

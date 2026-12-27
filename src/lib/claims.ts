@@ -33,6 +33,22 @@ export function splitSentences(text: string): string[] {
   return chunks;
 }
 
+const NAVIGATION_FRAGMENT =
+  /^(go to|now go to|then go to|go down to|open|tap|click|scroll to)\b/i;
+
+const SLOGAN_PATTERN =
+  /^(fbi warning|top |breaking|alert|watch this|still may be an issue)\b/i;
+
+const GENERIC_OPENER =
+  /^(change|check) (these|your|the) settings\b/i;
+
+const ACTION_OR_ASSERTION =
+  /\b(is|are|was|were|has|have|warns?|warned|shut|turn|disable|enable|avoid|off|on|poisoned|issued)\b/i;
+
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
+}
+
 function isUsableClaim(text: string): boolean {
   const cleaned = text.replace(/^["'“‘]+|["'”’]+$/g, "").trim();
   if (cleaned.length < 12) return false;
@@ -40,6 +56,113 @@ function isUsableClaim(text: string): boolean {
   if (/^(#\w+\s*)+$/.test(cleaned)) return false;
   const words = cleaned.split(/\s+/).filter(Boolean);
   return words.length >= 4;
+}
+
+export function isThinClaim(text: string): boolean {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return true;
+  if (isThreatClaim(cleaned)) return false;
+  if (SLOGAN_PATTERN.test(cleaned) && wordCount(cleaned) <= 8) return true;
+  if (NAVIGATION_FRAGMENT.test(cleaned) && wordCount(cleaned) <= 6) return true;
+  if (GENERIC_OPENER.test(cleaned) && wordCount(cleaned) <= 8) return true;
+  if (wordCount(cleaned) <= 3 && !ACTION_OR_ASSERTION.test(cleaned)) return true;
+  return false;
+}
+
+function normalizeClaimKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenSet(text: string): Set<string> {
+  return new Set(
+    normalizeClaimKey(text)
+      .split(" ")
+      .filter((token) => token.length > 2 || /^\d+$/.test(token)),
+  );
+}
+
+function similarClaims(left: string, right: string): boolean {
+  const a = tokenSet(left);
+  const b = tokenSet(right);
+  if (a.size === 0 || b.size === 0) return normalizeClaimKey(left) === normalizeClaimKey(right);
+  let overlap = 0;
+  for (const token of a) if (b.has(token)) overlap += 1;
+  const union = new Set([...a, ...b]).size;
+  return union > 0 && overlap / union >= 0.8;
+}
+
+function joinClaimText(parts: string[]): string {
+  return parts
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function mergeThinClaims(claims: ClaimDraft[]): ClaimDraft[] {
+  const merged: Array<{ text: string; isThreatClaim: boolean }> = [];
+  let pending: string[] = [];
+
+  const flushPendingInto = (text: string, threat: boolean) => {
+    const combined = joinClaimText([...pending, text]);
+    pending = [];
+    merged.push({ text: combined, isThreatClaim: threat || isThreatClaim(combined) });
+  };
+
+  for (const claim of claims) {
+    const text = claim.text.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    if (isThinClaim(text)) {
+      pending.push(text);
+      continue;
+    }
+    flushPendingInto(text, claim.isThreatClaim);
+  }
+
+  if (pending.length > 0) {
+    const leftover = joinClaimText(pending);
+    if (merged.length > 0 && isThinClaim(leftover) === false) {
+      merged[merged.length - 1] = {
+        text: joinClaimText([merged[merged.length - 1].text, leftover]),
+        isThreatClaim: merged[merged.length - 1].isThreatClaim || isThreatClaim(leftover),
+      };
+    } else if (!isThinClaim(leftover) || wordCount(leftover) >= 6) {
+      merged.push({ text: leftover, isThreatClaim: isThreatClaim(leftover) });
+    } else if (merged.length > 0) {
+      merged[merged.length - 1] = {
+        text: joinClaimText([merged[merged.length - 1].text, leftover]),
+        isThreatClaim: merged[merged.length - 1].isThreatClaim,
+      };
+    }
+  }
+
+  const distinct: ClaimDraft[] = [];
+  for (const item of merged) {
+    if (isThinClaim(item.text) && !isThreatClaim(item.text) && distinct.length > 0) {
+      const previous = distinct[distinct.length - 1];
+      previous.text = joinClaimText([previous.text, item.text]);
+      previous.isThreatClaim = previous.isThreatClaim || item.isThreatClaim;
+      continue;
+    }
+    const duplicate = distinct.find((claim) => similarClaims(claim.text, item.text));
+    if (duplicate) {
+      if (item.text.length > duplicate.text.length) duplicate.text = item.text;
+      duplicate.isThreatClaim = duplicate.isThreatClaim || item.isThreatClaim;
+      continue;
+    }
+    distinct.push({
+      id: `claim-${distinct.length + 1}`,
+      text: item.text,
+      isThreatClaim: item.isThreatClaim,
+    });
+  }
+
+  return distinct.map((claim, index) => ({ ...claim, id: `claim-${index + 1}` }));
 }
 
 export function splitClaims(transcript: string): ClaimDraft[] {
@@ -59,7 +182,7 @@ export function splitClaims(transcript: string): ClaimDraft[] {
     });
   }
 
-  return claims;
+  return mergeThinClaims(claims);
 }
 
 export function claimsFromModelJson(raw: unknown, fallbackText: string): ClaimDraft[] {
@@ -95,19 +218,26 @@ export function claimsFromModelJson(raw: unknown, fallbackText: string): ClaimDr
     });
   }
 
-  return claims.length > 0 ? claims : splitClaims(fallbackText);
+  return claims.length > 0 ? mergeThinClaims(claims) : splitClaims(fallbackText);
 }
 
 export function limitClaims(claims: ClaimDraft[], max = MAX_RESEARCH_CLAIMS): ClaimDraft[] {
-  if (claims.length <= max) return claims;
+  const merged = mergeThinClaims(claims);
+  if (merged.length <= max) return merged;
   const selected = new Set<string>();
-  for (const claim of claims) {
+  for (const claim of merged) {
     if (claim.isThreatClaim) selected.add(claim.id);
     if (selected.size >= max) break;
   }
-  for (const claim of claims) {
+  for (const claim of merged) {
+    if (selected.size >= max) break;
+    if (!isThinClaim(claim.text)) selected.add(claim.id);
+  }
+  for (const claim of merged) {
     if (selected.size >= max) break;
     selected.add(claim.id);
   }
-  return claims.filter((claim) => selected.has(claim.id));
+  return merged
+    .filter((claim) => selected.has(claim.id))
+    .map((claim, index) => ({ ...claim, id: `claim-${index + 1}` }));
 }

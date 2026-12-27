@@ -40,12 +40,16 @@ export type ContextChange = "yes" | "no" | "unclear";
 export type ImpressionSupport = "yes" | "partly" | "no" | "unclear";
 export type FactIntentGap = "gap" | "aligned" | "unclear";
 export type ContextPointStatus = "found" | "unclear";
+export type AdviceKind = "action" | "belief" | "none";
+export type ReasonUrgencySupport = "supported" | "partly" | "unsupported" | "unclear";
+export type TermCurrency = "current" | "dated" | "unclear";
 
 export interface SourceCitation {
   title: string;
   url: string;
   snippet: string;
   publisher?: string;
+  publishedDate?: string;
 }
 
 export interface ThreatFinding {
@@ -79,6 +83,33 @@ export interface IntentReview {
   sources: SourceCitation[];
 }
 
+export interface AdviceReview {
+  recommendsActionOrBelief: boolean;
+  kind: AdviceKind;
+  requestedAction: string;
+  whatItDoes: string;
+  reasonAndUrgency: ReasonUrgencySupport;
+  reasonAndUrgencyExplanation: string;
+  consequences: string;
+  shortSummary: string;
+  sources: SourceCitation[];
+}
+
+export interface TermExplanation {
+  term: string;
+  whatItIs: string;
+  whyItMatters: string;
+  currency: TermCurrency;
+  currencyExplanation: string;
+  sources: SourceCitation[];
+}
+
+export interface TermReview {
+  terms: TermExplanation[];
+  shortSummary: string;
+  sources: SourceCitation[];
+}
+
 export interface ClaimFinding {
   id: string;
   claim: string;
@@ -97,6 +128,8 @@ export interface FactCheckReport {
   overall: Verdict;
   claims: ClaimFinding[];
   intentReview: IntentReview;
+  adviceReview: AdviceReview;
+  termReview: TermReview;
   limitations: string[];
 }
 
