@@ -3,7 +3,7 @@ import path from "node:path";
 import { OCR_BATCH_SIZE } from "./limits";
 import { openaiConfig } from "./env";
 import { logJob, logJobError, shortErrorBody } from "./log";
-import { countOpenAI } from "./usage";
+import { countOpenAI, recordOpenAITokens } from "./usage";
 
 export type OpenAIPurpose =
   | "transcribe"
@@ -26,6 +26,15 @@ async function readErrorBody(response: Response): Promise<string> {
     return shortErrorBody(await response.text());
   } catch {
     return "";
+  }
+}
+
+async function recordUsageFromResponse(meta: CallMeta, response: Response): Promise<void> {
+  try {
+    const payload = await response.clone().json();
+    recordOpenAITokens(meta.jobId, meta.purpose, payload);
+  } catch {
+    recordOpenAITokens(meta.jobId, meta.purpose, null);
   }
 }
 
@@ -53,6 +62,7 @@ async function loggedFetch(
         meta.jobId,
         `openai finish purpose=${meta.purpose} model=${model} status=${response.status} duration_ms=${duration}`,
       );
+      await recordUsageFromResponse(meta, response);
     }
     return response;
   } catch (error) {

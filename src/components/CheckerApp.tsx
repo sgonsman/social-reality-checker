@@ -490,6 +490,15 @@ export function CheckerApp({
                 {job.apiUsage && (
                   <p className="mt-1 text-sm text-stone-600">
                     API calls this job: OpenAI {job.apiUsage.openai}, Tavily {job.apiUsage.tavily}.
+                    {job.apiUsage.tokens && job.apiUsage.tokens.calls > 0
+                      ? ` OpenAI tokens: ${job.apiUsage.tokens.total}${
+                          job.apiUsage.tokens.missingUsage > 0
+                            ? ` (${job.apiUsage.tokens.missingUsage} call${
+                                job.apiUsage.tokens.missingUsage === 1 ? "" : "s"
+                              } had no usage)`
+                            : ""
+                        }.`
+                      : ""}
                   </p>
                 )}
               </>
