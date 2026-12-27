@@ -6,7 +6,7 @@ This phase stays on your computer. There are no accounts, sharing links, or publ
 
 ## What it does
 
-1. Tries a normal HTTP fetch of the post URL. If the page advertises a public video in Open Graph tags, video elements, or JSON embedded in the page, the app downloads that file.
+1. Tries a normal HTTP fetch of the post URL. If the page advertises a public video in Open Graph tags, video elements, or JSON embedded in the page, the app downloads that file. For an Instagram reel or post URL, it uses only the video for that post, not another reel from a feed on the same page.
 2. If the site blocks automated access, or the fetch fails with no usable text, asks you to upload a screen recording. It does not bypass CAPTCHAs, login walls, or bot protection.
 3. If the video is missing, or a later fetch error happens, but some page text was acquired, the app shows that transcript and waits. You can confirm it is OK to use, or upload a screen recording instead.
 4. Transcribes audio and reads on-screen text, then shows the combined transcript.
@@ -189,7 +189,7 @@ The tests cover claim splitting, transcript combining, fetch-block detection, re
 ## Limits
 
 - Jobs are kept in a temporary folder while the machine is running. They are not a shared archive.
-- A normal fetch works only when the site returns the page or video to an ordinary request. Some public posts, including many Instagram reels, put the video URL in page JSON rather than Open Graph tags. If a site withholds that URL or blocks the request, upload a screen recording.
+- A normal fetch works only when the site returns the page or video to an ordinary request. Some public posts, including many Instagram reels, put the video URL in page JSON rather than Open Graph tags. If the requested post's video is not on that page, the app does not download a different reel. Upload a screen recording instead.
 - Research quality depends on the search results and the model. Thin evidence is reported as unclear.
 - When no video file is available, readable page text is shown first. The fact-check continues from that text only after you confirm it.
 - A screen recording upload can be up to 1 GB. The app compresses the audio with ffmpeg and splits it if one file is still too large for the speech-to-text API.

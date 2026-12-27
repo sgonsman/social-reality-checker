@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractMediaUrls, extractPageText } from "./fetch-post";
+import { extractMediaUrls, extractPageText, pageHasInstagramPost } from "./fetch-post";
 
 describe("public media URL parser", () => {
   it("still reads Open Graph and video tags from ordinary HTML", () => {
@@ -27,7 +27,7 @@ describe("public media URL parser", () => {
       </head>
       <body>
         <script type="application/json">
-          {"require":[["payload",{"video_versions":[
+          {"require":[["payload",{"code":"ABC123","video_versions":[
             {"type":101,"url":"https:\\/\\/scontent.cdninstagram.com\\/o1\\/clip-101.mp4?sig=1"},
             {"type":102,"url":"https:\\/\\/scontent.cdninstagram.com\\/o1\\/clip-102.mp4?sig=2"}
           ]}]]}
@@ -65,6 +65,47 @@ describe("public media URL parser", () => {
     expect(extractMediaUrls(html, "https://social.example/post")).toEqual([
       "https://cdn.example/fallback.mp4",
     ]);
+  });
+
+  it("selects only the requested Instagram shortcode when several videos are embedded", () => {
+    const html = `
+      <html><body>
+        <script type="application/json">
+          {"feed":[
+            {"code":"OtherReel1","video_versions":[{"type":101,"url":"https://cdn.example/wrong-first.mp4"}]},
+            {"code":"Df_MQyEuq8L","caption":{"text":"FBI WARNING for certain iPHONE settings"},"video_versions":[
+              {"type":101,"url":"https://cdn.example/fbi-iphone.mp4"},
+              {"type":102,"url":"https://cdn.example/fbi-iphone-low.mp4"}
+            ]},
+            {"code":"OtherReel2","video_versions":[{"type":101,"url":"https://cdn.example/wrong-later.mp4"}]}
+          ]}
+        </script>
+      </body></html>
+    `;
+    expect(extractMediaUrls(html, "https://www.instagram.com/reels/Df_MQyEuq8L/")).toEqual([
+      "https://cdn.example/fbi-iphone.mp4",
+      "https://cdn.example/fbi-iphone-low.mp4",
+    ]);
+  });
+
+  it("does not fall back to another reel when the requested shortcode is missing", () => {
+    const html = `
+      <html><body>
+        <script type="application/json">
+          {"feed":[
+            {"code":"OtherReel1","video_versions":[{"type":101,"url":"https://cdn.example/wrong-first.mp4"}]},
+            {"code":"OtherReel2","video_versions":[{"type":101,"url":"https://cdn.example/wrong-later.mp4"}]}
+          ]}
+        </script>
+      </body></html>
+    `;
+    expect(extractMediaUrls(html, "https://www.instagram.com/reels/Df_MQyEuq8L/")).toEqual([]);
+    expect(
+      pageHasInstagramPost(
+        '{"url":"/reels/Df_MQyEuq8L/","params":{"shortcode":"Df_MQyEuq8L"}}',
+        "Df_MQyEuq8L",
+      ),
+    ).toBe(false);
   });
 
   it("ignores image URLs and unrelated page JSON", () => {
