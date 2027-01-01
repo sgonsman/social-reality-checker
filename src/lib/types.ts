@@ -143,9 +143,22 @@ export interface CombinedTranscript {
   sections: TranscriptSection[];
 }
 
+export interface OpenAITokenUsage {
+  prompt: number;
+  completion: number;
+  total: number;
+  calls: number;
+  missingUsage: number;
+}
+
+export interface OpenAITokenTotals extends OpenAITokenUsage {
+  steps: Record<string, OpenAITokenUsage>;
+}
+
 export interface ApiUsage {
   openai: number;
   tavily: number;
+  tokens?: OpenAITokenTotals;
 }
 
 export interface ClaimDraft {
