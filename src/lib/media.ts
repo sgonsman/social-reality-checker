@@ -5,6 +5,7 @@ import {
   CAPTION_BAND_CHANGE,
   MAX_OCR_CANDIDATE_FRAMES,
   MAX_OCR_FRAMES,
+  OCR_FRAME_MAX_WIDTH,
   TITLE_BAND_CHANGE,
   TRANSCRIBE_MAX_BYTES,
   TRANSCRIBE_MAX_CHUNK_SECONDS,
@@ -55,6 +56,62 @@ export async function probeDurationSeconds(filePath: string): Promise<number> {
 export async function fileSizeBytes(filePath: string): Promise<number> {
   const stat = await fs.stat(filePath);
   return stat.size;
+}
+
+export function ocrFrameScaleFilter(maxWidth = OCR_FRAME_MAX_WIDTH): string {
+  return `scale='min(${maxWidth},iw)':-2`;
+}
+
+export async function probeImageSize(imagePath: string): Promise<{ width: number; height: number }> {
+  const { stdout } = await run("ffprobe", [
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "stream=width,height",
+    "-of",
+    "csv=p=0:s=x",
+    imagePath,
+  ]);
+  const [width, height] = stdout
+    .trim()
+    .split("x")
+    .map((value) => Number(value));
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error(`Could not read image size for ${path.basename(imagePath)}.`);
+  }
+  return { width, height };
+}
+
+export async function resizeFrameForVision(
+  imagePath: string,
+  outputPath = imagePath,
+  maxWidth = OCR_FRAME_MAX_WIDTH,
+): Promise<string> {
+  const size = await probeImageSize(imagePath);
+  if (size.width <= maxWidth) {
+    if (outputPath !== imagePath) await fs.copyFile(imagePath, outputPath);
+    return outputPath;
+  }
+
+  const tempPath = `${outputPath}.resize.jpg`;
+  try {
+    await run("ffmpeg", [
+      "-y",
+      "-i",
+      imagePath,
+      "-vf",
+      ocrFrameScaleFilter(maxWidth),
+      "-q:v",
+      "4",
+      tempPath,
+    ]);
+    await fs.rename(tempPath, outputPath);
+  } finally {
+    await fs.rm(tempPath, { force: true });
+  }
+  return outputPath;
 }
 
 export function planTranscriptionChunks(input: {
@@ -351,7 +408,7 @@ export async function extractFrames(videoPath: string, framesDir: string): Promi
     "-i",
     videoPath,
     "-vf",
-    `fps=${plan.fps},scale=720:-2`,
+    `fps=${plan.fps},${ocrFrameScaleFilter()}`,
     "-frames:v",
     String(plan.maxFrames),
     "-q:v",

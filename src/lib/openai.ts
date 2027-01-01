@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { OCR_BATCH_SIZE } from "./limits";
+import { FRAME_VISION_DETAIL, OCR_BATCH_SIZE } from "./limits";
 import { openaiConfig } from "./env";
 import { logJob, logJobError, shortErrorBody } from "./log";
+import { resizeFrameForVision } from "./media";
 import { countOpenAI, recordOpenAITokens } from "./usage";
 
 export type OpenAIPurpose =
@@ -140,6 +141,7 @@ export function chunkFrames<T>(items: T[], size = OCR_BATCH_SIZE): T[][] {
 }
 
 async function imageDataUrl(imagePath: string): Promise<string> {
+  await resizeFrameForVision(imagePath);
   const bytes = await fs.readFile(imagePath);
   return `data:image/jpeg;base64,${bytes.toString("base64")}`;
 }
@@ -235,7 +237,7 @@ async function readFrameBatch(imagePaths: string[], jobId: string): Promise<stri
   const config = openaiConfig();
   const content: Array<
     | { type: "text"; text: string }
-    | { type: "image_url"; image_url: { url: string; detail: "high" } }
+    | { type: "image_url"; image_url: { url: string; detail: typeof FRAME_VISION_DETAIL } }
   > = [
     {
       type: "text",
@@ -247,7 +249,7 @@ async function readFrameBatch(imagePaths: string[], jobId: string): Promise<stri
   for (const imagePath of imagePaths) {
     content.push({
       type: "image_url",
-      image_url: { url: await imageDataUrl(imagePath), detail: "high" },
+      image_url: { url: await imageDataUrl(imagePath), detail: FRAME_VISION_DETAIL },
     });
   }
 

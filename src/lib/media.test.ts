@@ -3,17 +3,19 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
-import { TRANSCRIBE_MAX_BYTES } from "./limits";
+import { MAX_OCR_FRAMES, OCR_FRAME_MAX_WIDTH, TRANSCRIBE_MAX_BYTES } from "./limits";
 import {
   fileSizeBytes,
+  ocrFrameScaleFilter,
   planFrameCapture,
   planTranscriptionChunks,
   extractFrames,
   prepareAudioForTranscription,
+  probeImageSize,
+  resizeFrameForVision,
   selectCaptionChangeIndexes,
   selectEvenly,
 } from "./media";
-import { MAX_OCR_FRAMES } from "./limits";
 
 const tempDirs: string[] = [];
 
@@ -139,6 +141,43 @@ describe("frame capture planning", () => {
     const frames = await extractFrames(videoPath, path.join(dir, "frames"));
     expect(frames.length).toBeGreaterThanOrEqual(2);
     expect(frames.length).toBeLessThanOrEqual(MAX_OCR_FRAMES);
+  });
+
+  it("shrinks extracted frames so a tall phone recording is at most 512px wide", async () => {
+    const dir = await makeTempDir();
+    const videoPath = path.join(dir, "phone.mp4");
+    await run("ffmpeg", [
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=white:s=1080x1920:d=1",
+      "-c:v",
+      "libx264",
+      videoPath,
+    ]);
+    const frames = await extractFrames(videoPath, path.join(dir, "frames"));
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    const size = await probeImageSize(frames[0]);
+    expect(size.width).toBe(OCR_FRAME_MAX_WIDTH);
+    expect(size.height).toBeGreaterThan(size.width);
+    expect(ocrFrameScaleFilter()).toBe(`scale='min(${OCR_FRAME_MAX_WIDTH},iw)':-2`);
+  });
+
+  it("resizes a wide frame before vision upload and leaves a smaller frame alone", async () => {
+    const dir = await makeTempDir();
+    const largePath = path.join(dir, "large.jpg");
+    const smallPath = path.join(dir, "small.jpg");
+    await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=1", "-frames:v", "1", largePath]);
+    await run("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=1", "-frames:v", "1", smallPath]);
+
+    await resizeFrameForVision(largePath);
+    const resized = await probeImageSize(largePath);
+    expect(resized.width).toBe(OCR_FRAME_MAX_WIDTH);
+    expect(resized.height).toBeGreaterThan(resized.width);
+
+    await resizeFrameForVision(smallPath);
+    expect(await probeImageSize(smallPath)).toEqual({ width: 320, height: 240 });
   });
 });
 
