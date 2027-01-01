@@ -18,6 +18,15 @@ export const MAX_OCR_CANDIDATE_FRAMES = 600;
 /** How many frames to send in one vision request. */
 export const OCR_BATCH_SIZE = 4;
 
+/**
+ * Shrink frames before vision upload. 512px wide keeps phone captions readable
+ * while matching the size low-detail vision already uses internally.
+ */
+export const OCR_FRAME_MAX_WIDTH = 512;
+
+/** Fixed-cost vision detail. OpenAI accepts low, high, and auto for gpt-4o-mini. */
+export const FRAME_VISION_DETAIL = "low" as const;
+
 /** Mean pixel change in the caption strip that counts as a new on-screen line. */
 export const CAPTION_BAND_CHANGE = 18;
 
